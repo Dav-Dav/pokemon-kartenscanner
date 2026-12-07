@@ -28,10 +28,12 @@ main{max-width:640px;margin:0 auto;padding:14px}
 .view{display:none}.view.on{display:block}
 .cam{position:relative;background:#000;border-radius:18px;overflow:hidden;aspect-ratio:3/4;max-height:62vh;margin:0 auto}
 .cam video,.cam img{width:100%;height:100%;object-fit:cover;display:block}
-.frame{position:absolute;left:50%;top:50%;height:86%;aspect-ratio:63/88;transform:translate(-50%,-50%);border:3px solid var(--acc);border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.45)}
-.frame i{position:absolute;left:0;right:0;bottom:0;height:9%;border-top:2px dashed rgba(255,203,5,.8)}
+.frame{position:absolute;left:50%;top:50%;height:80%;pointer-events:none;aspect-ratio:63/88;transform:translate(-50%,-50%);border:3px solid var(--acc);border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.45)}
+.frame i{position:absolute;left:0;right:0;bottom:0;height:14%;border-top:2px dashed rgba(255,203,5,.8)}
 .frame b{position:absolute;left:0;right:0;top:0;height:11%;border-bottom:2px dashed rgba(255,203,5,.8)}
-.hint{position:absolute;left:0;right:0;bottom:10px;text-align:center;color:#fff;font-size:13px;text-shadow:0 1px 3px #000}
+.camb{position:absolute;top:10px;right:10px;display:flex;gap:8px}.camb button{min-height:40px;background:rgba(0,0,0,.55);color:#fff;border-color:transparent;font-size:13px}.camb button.on{background:var(--acc);color:#111}
+.fdot{position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;border:2px solid var(--acc);border-radius:50%;opacity:0;pointer-events:none}.fdot.go{animation:fd .9s ease-out}@keyframes fd{0%{opacity:1;transform:scale(1.4)}60%{opacity:1;transform:scale(1)}100%{opacity:0}}
+.hint{pointer-events:none;position:absolute;left:0;right:0;bottom:10px;text-align:center;color:#fff;font-size:13px;text-shadow:0 1px 3px #000}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
 button,.btn{font:inherit;font-weight:600;min-height:46px;border-radius:12px;border:0;padding:0 16px;cursor:pointer;background:var(--panel);color:var(--ink);border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;text-decoration:none;gap:6px}
 button.pri{background:var(--acc);color:#111;border-color:var(--acc);flex:1}
@@ -76,11 +78,13 @@ nav svg{width:44px;height:28px;padding:2px 10px}
   <div class="cam" id="cam">
     <video id="vid" playsinline muted autoplay></video>
     <div class="frame"><b></b><i></i></div>
-    <div class="hint">Karte in den Rahmen legen, Kartennummer unten scharf</div>
+    <span class="fdot" id="fdot"></span>
+    <div class="camb"><button id="torch" hidden aria-label="Licht">Licht</button><button id="flip" hidden aria-label="Kamera wechseln">Kamera wechseln</button></div>
+    <div class="hint">Karte in den Rahmen, ca. 15–20 cm Abstand. Tippen = scharfstellen</div>
   </div>
   <div class="row">
     <button class="pri" id="shoot">Karte scannen</button>
-    <label class="btn" for="file">Foto wählen</label><input type="file" id="file" accept="image/*" capture="environment" hidden>
+    <label class="btn" for="file">Foto</label><input type="file" id="file" accept="image/*" capture="environment" hidden>
   </div>
   <p class="status" id="st">Kamera wird gestartet …</p>
   <div class="row"><input id="q" placeholder="Oder suchen: Name oder Nummer, z. B. Glurak 006/165" enterkeyhint="search"><button id="go">Suchen</button></div>
@@ -116,35 +120,111 @@ const img=(c,q='low')=>c.image?c.image+'/'+q+'.webp':'';
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id==='v-'+b.dataset.v));if(b.dataset.v==='coll')renderColl()});
 
 /* Kamera */
-const vid=$('#vid');let stream=null;
-async function startCam(){try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1440}},audio:false});vid.srcObject=stream;st('Bereit. Karte in den Rahmen halten und scannen.')}catch(e){st('Kamera nicht verfügbar. Nutze „Foto wählen“ oder die Suche.')}}
+const vid=$('#vid');let stream=null,track=null,cams=[],camIdx=-1,torch=false;
+async function listCams(){try{const d=await navigator.mediaDevices.enumerateDevices();cams=d.filter(x=>x.kind==='videoinput');const back=cams.filter(x=>/back|rück|rear|environment/i.test(x.label));if(back.length)cams=back.concat(cams.filter(x=>!back.includes(x)))}catch(e){cams=[]}}
+function pickMain(){/* Hauptkamera bevorzugen, Ultraweitwinkel meiden (fokussiert nicht nah) */const i=cams.findIndex(c=>/back|rück|rear/i.test(c.label)&&!/ultra|wide|weit|tele|depth|macro/i.test(c.label));return i>=0?i:0}
+async function startCam(idx){
+  try{
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    const v={width:{ideal:2560},height:{ideal:1920}};
+    if(idx==null||!cams[idx])v.facingMode={ideal:'environment'};else v.deviceId={exact:cams[idx].deviceId};
+    stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});
+    vid.srcObject=stream;track=stream.getVideoTracks()[0];
+    if(idx==null){await listCams();const m=pickMain();const cur=track.getSettings().deviceId;if(cams[m]&&cams[m].deviceId!==cur){camIdx=m;return startCam(m)}camIdx=Math.max(0,cams.findIndex(c=>c.deviceId===cur))}
+    await tune();
+    $('#flip').hidden=cams.length<2;
+    st('Bereit. Handy ca. 15–20 cm über die Karte halten, Karte füllt den Rahmen. Tippe aufs Bild zum Scharfstellen.');
+  }catch(e){st('Kamera nicht verfügbar. Nutze „Foto“ oder die Suche.')}
+}
+async function tune(){
+  if(!track||!track.getCapabilities)return;const c=track.getCapabilities(),adv={};
+  if(c.focusMode&&c.focusMode.includes('continuous'))adv.focusMode='continuous';
+  if(c.zoom){const z=Math.min(c.zoom.max,Math.max(c.zoom.min,1.6));adv.zoom=z}
+  try{await track.applyConstraints({advanced:[adv]})}catch(e){}
+  $('#torch').hidden=!c.torch;
+}
+async function focusAt(x,y){
+  if(!track||!track.getCapabilities)return;const c=track.getCapabilities();
+  try{if(c.focusMode&&c.focusMode.includes('single-shot'))await track.applyConstraints({advanced:[{focusMode:'single-shot',pointsOfInterest:[{x,y}]}]});await new Promise(r=>setTimeout(r,700));if(c.focusMode&&c.focusMode.includes('continuous'))await track.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
+}
+$('#cam').onclick=e=>{if(e.target.closest('.camb'))return;const b=$('#cam').getBoundingClientRect();const x=(e.clientX-b.left)/b.width,y=(e.clientY-b.top)/b.height;const f=$('#fdot');f.style.left=x*100+'%';f.style.top=y*100+'%';f.classList.remove('go');void f.offsetWidth;f.classList.add('go');focusAt(x,y)};
+$('#flip').onclick=()=>{if(cams.length<2)return;camIdx=(camIdx+1)%cams.length;startCam(camIdx)};
+$('#torch').onclick=async()=>{torch=!torch;try{await track.applyConstraints({advanced:[{torch}]})}catch(e){}$('#torch').classList.toggle('on',torch)};
 startCam();
 
-function cropFromSource(src,sw,sh,vw,vh){
-  /* Rahmen: 86% der Höhe der Anzeige, Seitenverhältnis 63:88, mittig; Anzeige ist object-fit:cover */
+/* Schärfe messen: Varianz des Laplace-Filters */
+function sharp(c){const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;let s=0,s2=0,n=0;for(let y=1;y<h-1;y+=2)for(let x=1;x<w-1;x+=2){const i=(y*w+x)*4,g=j=>d[j]+d[j+1]+d[j+2];const l=4*g(i)-g(i-4)-g(i+4)-g(i-w*4)-g(i+w*4);s+=l;s2+=l*l;n++}return s2/n-(s/n)**2}
+function cropFromSource(sw,sh,vw,vh){
   const s=Math.max(vw/sw,vh/sh),ox=(sw*s-vw)/2,oy=(sh*s-vh)/2;
-  const fh=vh*.86,fw=fh*63/88,fx=(vw-fw)/2,fy=(vh-fh)/2;
-  return {x:(fx+ox)/s,y:(fy+oy)/s,w:fw/s,h:fh/s};
+  const fh=vh*.8,fw=fh*63/88,fx=(vw-fw)/2,fy=(vh-fh)/2,p=.06;
+  const x=Math.max(0,(fx-fw*p+ox)/s),y=Math.max(0,(fy-fh*p+oy)/s);
+  return {x,y,w:Math.min(sw-x,fw*(1+2*p)/s),h:Math.min(sh-y,fh*(1+2*p)/s)};
 }
-function strip(src,r,top,hgt,scale){const c=document.createElement('canvas');const w=r.w,h=r.h*hgt;c.width=w*scale;c.height=h*scale;const g=c.getContext('2d');g.filter='grayscale(1) contrast(1.6)';g.drawImage(src,r.x,r.y+r.h*top,w,h,0,0,c.width,c.height);return c}
+/* Ausschnitt vergrößern, graustufen, Otsu-Schwelle */
+function strip(src,r,top,hgt,left=0,wid=1,target=1800){
+  const sw=r.w*wid,sh=r.h*hgt,sc=Math.min(4,Math.max(1,target/sw));const c=document.createElement('canvas');c.width=Math.round(sw*sc);c.height=Math.round(sh*sc);
+  const g=c.getContext('2d',{willReadFrequently:true});g.imageSmoothingQuality='high';g.drawImage(src,r.x+r.w*left,r.y+r.h*top,sw,sh,0,0,c.width,c.height);
+  const im=g.getImageData(0,0,c.width,c.height),d=im.data,hist=new Array(256).fill(0);
+  for(let i=0;i<d.length;i+=4){const v=(d[i]*.3+d[i+1]*.59+d[i+2]*.11)|0;d[i]=v;hist[v]++}
+  const tot=d.length/4;let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];let sB=0,wB=0,best=0,th=128;
+  for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=tot-wB;if(!wF)break;sB+=i*hist[i];const mB=sB/wB,mF=(sum-sB)/wF,b=wB*wF*(mB-mF)**2;if(b>best){best=b;th=i}}
+  let dark=0;for(let i=0;i<d.length;i+=4)if(d[i]<th)dark++;const inv=dark>tot/2;
+  for(let i=0;i<d.length;i+=4){let v=d[i]<th?0:255;if(inv)v=255-v;d[i]=d[i+1]=d[i+2]=v}
+  g.putImageData(im,0,0);return c;
+}
 let worker=null;
-async function ocr(canvas){if(!window.Tesseract)throw new Error('OCR lädt noch');if(!worker){st('Texterkennung wird geladen (einmalig) …');worker=await Tesseract.createWorker(['deu','eng'])}const {data}=await worker.recognize(canvas);return data.text}
-async function scanFrom(src,sw,sh,fromCam){
-  $('#shoot').disabled=true;st('Lese Karte …');
-  try{
-    const box=$('#cam').getBoundingClientRect();
-    const r=fromCam?cropFromSource(src,sw,sh,box.width,box.height):{x:0,y:0,w:sw,h:sh};
-    const sc=Math.max(1,1400/r.w);
-    const [bot,top]=[await ocr(strip(src,r,.88,.12,sc)),await ocr(strip(src,r,.02,.1,sc))];
-    const num=bot.replace(/[Oo]/g,'0').replace(/[Il|]/g,'1').match(/(\d{1,3})\s*[\/7]\s*(\d{2,3})/);
-    const name=(top.split('\n').map(l=>l.replace(/[^A-Za-zÄÖÜäöüß\- .]/g,'').trim()).filter(l=>l.length>2).sort((a,b)=>b.length-a.length)[0]||'').replace(/^(Basis|Phase \d|BASIS)\s*/i,'');
-    if(!num&&!name){st('Nichts erkannt. Näher ran, gutes Licht, oder unten suchen.');return}
-    st('Erkannt: '+[name,num&&num[1]+'/'+num[2]].filter(Boolean).join(' · ')+' – suche passende Karten …');
-    await findCards(name,num?num[1]:null,num?num[2]:null);
-  }catch(e){st('Fehler beim Scannen: '+e.message)}finally{$('#shoot').disabled=false}
+async function ocr(canvas,mode){
+  if(!window.Tesseract)throw new Error('Texterkennung lädt noch, bitte gleich nochmal');
+  if(!worker){st('Texterkennung wird geladen (einmalig, ca. 10 MB) …');worker=await Tesseract.createWorker(['deu','eng'])}
+  await worker.setParameters(mode==='num'?{tessedit_pageseg_mode:'11',tessedit_char_whitelist:'0123456789/ ABCDEFGHIJKLMNOPQRSTUVWXYZ'}:{tessedit_pageseg_mode:mode==='name'?'7':'11',tessedit_char_whitelist:''});
+  const {data}=await worker.recognize(canvas);return data.text||'';
 }
-$('#shoot').onclick=()=>{if(!stream||!vid.videoWidth){$('#file').click();return}const c=$('#cv');c.width=vid.videoWidth;c.height=vid.videoHeight;c.getContext('2d').drawImage(vid,0,0);scanFrom(c,c.width,c.height,true)};
-$('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();im.onload=()=>{const c=$('#cv');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);scanFrom(c,c.width,c.height,false);URL.revokeObjectURL(im.src)};im.src=URL.createObjectURL(f);e.target.value=''};
+function parseNum(t){t=t.replace(/[Oo]/g,'0').replace(/[Il|]/g,'1');const m=[...t.matchAll(/(\d{1,3})\s*[\/7]\s*(\d{2,3})/g)].find(m=>+m[2]>=20&&+m[1]>0);return m?[m[1],m[2]]:null}
+function parseName(t){return (t.split('\n').map(l=>l.replace(/[^A-Za-zÄÖÜäöüß\- ]/g,' ').replace(/\s+/g,' ').trim()).flatMap(l=>l.split(' ')).filter(w=>w.length>3&&!/^(basis|phase|stufe|entwickelt|aus|kp|hp)$/i.test(w)).sort((a,b)=>b.length-a.length)[0]||'')}
+async function readCard(src,r){
+  /* Nummer: unten links, dann unten rechts, dann ganzer unterer Rand */
+  let num=null,raw='';
+  for(const [l,w] of [[0,.55],[.45,.55],[0,1]]){const t=await ocr(strip(src,r,.84,.16,l,w),'num');raw+=t+' ';num=parseNum(t);if(num)break}
+  const name=parseName(await ocr(strip(src,r,.01,.13,0,.75,1400),'name'));
+  return {num,name,raw:raw.replace(/\s+/g,' ').trim()};
+}
+async function scanFrom(src,sw,sh,fromCam){
+  const box=$('#cam').getBoundingClientRect();
+  const r=fromCam?cropFromSource(sw,sh,box.width,box.height):{x:0,y:0,w:sw,h:sh};
+  let res=await readCard(src,r);
+  if(!fromCam&&!res.num){/* Foto: Karte kann irgendwo liegen, ganzes Bild absuchen */const t=await ocr(strip(src,r,0,1,0,1,2200),'num');res.num=parseNum(t)}
+  return res;
+}
+async function grabSharpest(){
+  const frames=[];for(let i=0;i<4;i++){await new Promise(r=>setTimeout(r,180));const c=document.createElement('canvas');c.width=vid.videoWidth;c.height=vid.videoHeight;c.getContext('2d').drawImage(vid,0,0);const t=document.createElement('canvas');t.width=320;t.height=Math.round(320*c.height/c.width);t.getContext('2d').drawImage(c,0,0,t.width,t.height);frames.push([sharp(t),c])}
+  frames.sort((a,b)=>b[0]-a[0]);return frames[0][1];
+}
+async function takeStill(){
+  /* Echtes Foto (höhere Auflösung, eigener Fokus), wenn das Handy es kann */
+  if(window.ImageCapture&&track){try{const b=await new ImageCapture(track).takePhoto();const bm=await createImageBitmap(b);const c=document.createElement('canvas');c.width=bm.width;c.height=bm.height;c.getContext('2d').drawImage(bm,0,0);if(Math.abs(c.width/c.height-vid.videoWidth/vid.videoHeight)<.05)return c}catch(e){}}
+  return null;
+}
+function done(res){
+  const parts=[res.name,res.num&&res.num.join('/')].filter(Boolean);
+  $('#q').value=parts.join(' ');
+  if(!parts.length){st('Nichts lesbar. Tipp: Licht von der Seite (keine Spiegelung), Karte ruhig halten, aufs Bild tippen zum Scharfstellen. Oder Nummer unten eintippen.');return false}
+  st('Gelesen: '+parts.join(' · ')+'. Suche passende Karten …');findCards(res.name,res.num&&res.num[0],res.num&&res.num[1]);return true;
+}
+$('#shoot').onclick=async()=>{
+  if(!stream||!vid.videoWidth){$('#file').click();return}
+  const b=$('#shoot');b.disabled=true;
+  try{
+    let res=null;
+    for(let a=1;a<=3;a++){
+      st(a===1?'Stelle scharf und lese Karte …':'Versuch '+a+' von 3 …');
+      if(a===1)await focusAt(.5,.85);
+      const c=(a===1&&await takeStill())||await grabSharpest();
+      res=await scanFrom(c,c.width,c.height,true);if(res.num)break;
+    }
+    done(res);
+  }catch(e){st('Fehler beim Scannen: '+e.message)}finally{b.disabled=false}
+};
+$('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;e.target.value='';createImageBitmap(f).then(async bm=>{const c=document.createElement('canvas');const k=Math.min(1,3000/Math.max(bm.width,bm.height));c.width=bm.width*k;c.height=bm.height*k;c.getContext('2d').drawImage(bm,0,0,c.width,c.height);st('Lese Foto …');try{done(await scanFrom(c,c.width,c.height,false))}catch(err){st('Fehler: '+err.message)}}).catch(()=>st('Foto konnte nicht geöffnet werden.'))};
 
 /* Suche */
 const norm=s=>s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
