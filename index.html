@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kartenscanner</title>
+<meta name="theme-color" content="#1d3557">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: freundlich, sammlerhaft, schnell bedienbar mit dem Daumen
+   IDEA: ein Sammelordner mit Kartentaschen
+   PICTURE: Live-Kamerabild mit Kartenrahmen, darunter Taschen der Sammlung
+   COLOUR/TYPE: Tiefblau, Gelb als Akzent, Weiß; Rubik
+   LAYOUT: eine Spalte, untere Tab-Leiste */
+:root{color-scheme:light dark;--bg:light-dark(#f3f5fa,#0e1726);--panel:light-dark(#fff,#18243a);--ink:light-dark(#111a2b,#eef2fa);--mute:light-dark(#5a6478,#9aa6bd);--blue:#1d3557;--acc:#ffcb05;--red:#d62828;--line:light-dark(#dde2ec,#2a3852)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Rubik,system-ui,sans-serif;padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+header{background:var(--blue);color:#fff;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;display:flex;align-items:center;gap:10px}
+header h1{font-size:20px;margin:0;font-weight:800;flex:1}
+header .tot{background:var(--acc);color:#111;border-radius:99px;padding:4px 12px;font-weight:600;white-space:nowrap}
+main{max-width:640px;margin:0 auto;padding:14px}
+.view{display:none}.view.on{display:block}
+.cam{position:relative;background:#000;border-radius:18px;overflow:hidden;aspect-ratio:3/4;max-height:62vh;margin:0 auto}
+.cam video,.cam img{width:100%;height:100%;object-fit:cover;display:block}
+.frame{position:absolute;left:50%;top:50%;height:86%;aspect-ratio:63/88;transform:translate(-50%,-50%);border:3px solid var(--acc);border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.45)}
+.frame i{position:absolute;left:0;right:0;bottom:0;height:9%;border-top:2px dashed rgba(255,203,5,.8)}
+.frame b{position:absolute;left:0;right:0;top:0;height:11%;border-bottom:2px dashed rgba(255,203,5,.8)}
+.hint{position:absolute;left:0;right:0;bottom:10px;text-align:center;color:#fff;font-size:13px;text-shadow:0 1px 3px #000}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+button,.btn{font:inherit;font-weight:600;min-height:46px;border-radius:12px;border:0;padding:0 16px;cursor:pointer;background:var(--panel);color:var(--ink);border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;text-decoration:none;gap:6px}
+button.pri{background:var(--acc);color:#111;border-color:var(--acc);flex:1}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select{font:inherit;font-size:16px;min-height:46px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:0 12px;width:100%}
+.status{margin:12px 0 0;color:var(--mute);font-size:14px;min-height:21px}
+.cands{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-top:12px}
+.cand{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px;text-align:left;display:block;min-height:0;font-weight:400}
+.cand img{width:100%;aspect-ratio:63/88;object-fit:cover;border-radius:6px;background:var(--line)}
+.cand small{display:block;color:var(--mute);font-size:13px}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:flex-end;justify-content:center;z-index:9}
+.sheet.on{display:flex}
+.sheet>div{background:var(--bg);width:100%;max-width:640px;max-height:92vh;overflow:auto;border-radius:20px 20px 0 0;padding:18px 16px calc(18px + env(safe-area-inset-bottom))}
+.det{display:grid;grid-template-columns:120px 1fr;gap:14px}
+.det img{width:120px;border-radius:8px}
+.det h2{margin:0;font-size:22px;line-height:1.15}
+.price{font-size:30px;font-weight:800;margin:6px 0 0}
+.mini{color:var(--mute);font-size:13px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+label{font-size:13px;color:var(--mute)}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-size:14px}td{padding:4px 0;border-bottom:1px solid var(--line)}td:last-child{text-align:right;white-space:nowrap}
+.coll{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:12px}
+.pocket{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:8px;position:relative;cursor:pointer}
+.pocket img{width:100%;aspect-ratio:63/88;object-fit:cover;border-radius:7px;background:var(--line)}
+.pocket .q{position:absolute;top:12px;right:12px;background:var(--blue);color:#fff;border-radius:99px;font-size:13px;padding:1px 8px}
+.pocket b{display:block;font-size:14px;line-height:1.25;margin-top:6px}
+.pocket span{font-size:13px;color:var(--mute)}
+.pocket .v{color:var(--ink);font-weight:600;float:right}
+.empty{text-align:center;color:var(--mute);padding:40px 10px}
+nav{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav button{flex:1;border:0;border-radius:0;background:none;min-height:62px;flex-direction:column;gap:0;font-size:13px;color:var(--mute)}
+nav button.on{color:var(--ink)}nav button.on svg{color:var(--blue);background:var(--acc);border-radius:99px}
+nav svg{width:44px;height:28px;padding:2px 10px}
+.links{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.links .btn{flex:1;font-size:14px}
+@media (prefers-reduced-motion:no-preference){.sheet>div{animation:up .22s ease-out}@keyframes up{from{transform:translateY(40px);opacity:.4}}}
+</style>
+</head>
+<body>
+<header><h1>Kartenscanner</h1><span class="tot" id="tot">0,00 €</span></header>
+<main>
+<section class="view on" id="v-scan">
+  <div class="cam" id="cam">
+    <video id="vid" playsinline muted autoplay></video>
+    <div class="frame"><b></b><i></i></div>
+    <div class="hint">Karte in den Rahmen legen, Kartennummer unten scharf</div>
+  </div>
+  <div class="row">
+    <button class="pri" id="shoot">Karte scannen</button>
+    <label class="btn" for="file">Foto wählen</label><input type="file" id="file" accept="image/*" capture="environment" hidden>
+  </div>
+  <p class="status" id="st">Kamera wird gestartet …</p>
+  <div class="row"><input id="q" placeholder="Oder suchen: Name oder Nummer, z. B. Glurak 006/165" enterkeyhint="search"><button id="go">Suchen</button></div>
+  <div class="cands" id="cands"></div>
+</section>
+<section class="view" id="v-coll">
+  <div class="row"><input id="filter" placeholder="Sammlung durchsuchen"><select id="sort" style="width:auto"><option value="new">Neueste</option><option value="val">Wert</option><option value="name">Name</option></select></div>
+  <div class="coll" id="coll"></div>
+  <div class="row"><button id="refresh">Preise aktualisieren</button><button id="exp">Sichern</button><label class="btn" for="imp">Import</label><input type="file" id="imp" accept="application/json" hidden></div>
+  <p class="status" id="cst"></p>
+</section>
+</main>
+<nav><button class="on" data-v="scan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="18" height="14" rx="3"/><circle cx="12" cy="13" r="4"/><path d="M8 6l2-3h4l2 3"/></svg>Scannen</button><button data-v="coll"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>Sammlung</button></nav>
+<div class="sheet" id="sheet"><div id="sh"></div></div>
+<canvas id="cv" hidden></canvas>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" defer></script>
+<script>
+{
+const API='https://api.tcgdex.net/v2/';
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const eur=n=>n==null||isNaN(n)?'–':n.toLocaleString('de-DE',{style:'currency',currency:'EUR'});
+const KEY='pkscan.collection.v1';
+let coll=[];try{coll=JSON.parse(localStorage.getItem(KEY)||'[]')}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(coll))}catch(e){};renderTot()};
+const st=t=>$('#st').textContent=t;
+const cache=new Map();
+async function get(path){if(cache.has(path))return cache.get(path);const p=fetch(API+path).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()});cache.set(path,p);p.catch(()=>cache.delete(path));return p}
+let setsP=null;const sets=()=>setsP||(setsP=get('de/sets').then(a=>Object.fromEntries(a.map(s=>[s.id,s]))));
+const img=(c,q='low')=>c.image?c.image+'/'+q+'.webp':'';
+
+/* Tabs */
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id==='v-'+b.dataset.v));if(b.dataset.v==='coll')renderColl()});
+
+/* Kamera */
+const vid=$('#vid');let stream=null;
+async function startCam(){try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1440}},audio:false});vid.srcObject=stream;st('Bereit. Karte in den Rahmen halten und scannen.')}catch(e){st('Kamera nicht verfügbar. Nutze „Foto wählen“ oder die Suche.')}}
+startCam();
+
+function cropFromSource(src,sw,sh,vw,vh){
+  /* Rahmen: 86% der Höhe der Anzeige, Seitenverhältnis 63:88, mittig; Anzeige ist object-fit:cover */
+  const s=Math.max(vw/sw,vh/sh),ox=(sw*s-vw)/2,oy=(sh*s-vh)/2;
+  const fh=vh*.86,fw=fh*63/88,fx=(vw-fw)/2,fy=(vh-fh)/2;
+  return {x:(fx+ox)/s,y:(fy+oy)/s,w:fw/s,h:fh/s};
+}
+function strip(src,r,top,hgt,scale){const c=document.createElement('canvas');const w=r.w,h=r.h*hgt;c.width=w*scale;c.height=h*scale;const g=c.getContext('2d');g.filter='grayscale(1) contrast(1.6)';g.drawImage(src,r.x,r.y+r.h*top,w,h,0,0,c.width,c.height);return c}
+let worker=null;
+async function ocr(canvas){if(!window.Tesseract)throw new Error('OCR lädt noch');if(!worker){st('Texterkennung wird geladen (einmalig) …');worker=await Tesseract.createWorker(['deu','eng'])}const {data}=await worker.recognize(canvas);return data.text}
+async function scanFrom(src,sw,sh,fromCam){
+  $('#shoot').disabled=true;st('Lese Karte …');
+  try{
+    const box=$('#cam').getBoundingClientRect();
+    const r=fromCam?cropFromSource(src,sw,sh,box.width,box.height):{x:0,y:0,w:sw,h:sh};
+    const sc=Math.max(1,1400/r.w);
+    const [bot,top]=[await ocr(strip(src,r,.88,.12,sc)),await ocr(strip(src,r,.02,.1,sc))];
+    const num=bot.replace(/[Oo]/g,'0').replace(/[Il|]/g,'1').match(/(\d{1,3})\s*[\/7]\s*(\d{2,3})/);
+    const name=(top.split('\n').map(l=>l.replace(/[^A-Za-zÄÖÜäöüß\- .]/g,'').trim()).filter(l=>l.length>2).sort((a,b)=>b.length-a.length)[0]||'').replace(/^(Basis|Phase \d|BASIS)\s*/i,'');
+    if(!num&&!name){st('Nichts erkannt. Näher ran, gutes Licht, oder unten suchen.');return}
+    st('Erkannt: '+[name,num&&num[1]+'/'+num[2]].filter(Boolean).join(' · ')+' – suche passende Karten …');
+    await findCards(name,num?num[1]:null,num?num[2]:null);
+  }catch(e){st('Fehler beim Scannen: '+e.message)}finally{$('#shoot').disabled=false}
+}
+$('#shoot').onclick=()=>{if(!stream||!vid.videoWidth){$('#file').click();return}const c=$('#cv');c.width=vid.videoWidth;c.height=vid.videoHeight;c.getContext('2d').drawImage(vid,0,0);scanFrom(c,c.width,c.height,true)};
+$('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();im.onload=()=>{const c=$('#cv');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);scanFrom(c,c.width,c.height,false);URL.revokeObjectURL(im.src)};im.src=URL.createObjectURL(f);e.target.value=''};
+
+/* Suche */
+const norm=s=>s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
+function sim(a,b){a=norm(a);b=norm(b);if(!a||!b)return 0;if(a===b)return 1;if(a.includes(b)||b.includes(a))return .8;let m=0;for(let i=0;i<a.length-1;i++)if(b.includes(a.slice(i,i+2)))m++;return m/Math.max(a.length-1,1)*.7}
+async function findCards(name,no,total){
+  let list=[];
+  try{
+    if(no){const ids=[...new Set([no,String(+no),no.padStart(3,'0')])];const res=await Promise.all(ids.map(i=>get('de/cards?localId=eq:'+encodeURIComponent(i)).catch(()=>[])));list=res.flat()}
+    if(no&&total){const S=await sets();const t=+total;const f=list.filter(c=>{const s=S[c.id.slice(0,c.id.lastIndexOf('-'))];return s&&s.cardCount&&(s.cardCount.official===t||s.cardCount.total===t)});if(f.length)list=f}
+    if(name&&(!list.length||list.length>12)){const byName=await get('de/cards?name='+encodeURIComponent(name.split(' ')[0])).catch(()=>[]);list=no?byName.filter(c=>+c.localId===+no).concat(list):byName.concat(list)}
+  }catch(e){st('Kartendatenbank nicht erreichbar: '+e.message);return}
+  const seen=new Set();list=list.filter(c=>!seen.has(c.id)&&seen.add(c.id));
+  if(name)list.sort((a,b)=>sim(b.name,name)-sim(a.name,name));
+  list=list.slice(0,24);
+  const S=await sets().catch(()=>({}));
+  $('#cands').innerHTML=list.map(c=>{const s=S[c.id.slice(0,c.id.lastIndexOf('-'))];return `<button class="cand" data-id="${esc(c.id)}"><img loading="lazy" alt="" src="${esc(img(c))}"><b>${esc(c.name)}</b><small>${esc(s?s.name:'')} · ${esc(c.localId)}${s&&s.cardCount?'/'+esc(s.cardCount.official):''}</small></button>`}).join('');
+  st(list.length?(list.length===1?'Eine Karte gefunden, bitte bestätigen.':list.length+' Treffer. Tippe auf die richtige Karte.'):'Keine Karte gefunden. Versuch es mit dem Namen in der Suche.');
+  if(list.length===1)openCard(list[0].id);
+}
+$('#cands').onclick=e=>{const b=e.target.closest('.cand');if(b)openCard(b.dataset.id)};
+function search(){const v=$('#q').value.trim();if(!v)return;const m=v.match(/(\d{1,3})\s*\/\s*(\d{2,3})/);const n=v.replace(/\d{1,3}\s*\/\s*\d{2,3}/,'').trim();const lone=!m&&v.match(/^\d{1,3}$/);st('Suche …');findCards(lone?'':n,m?m[1]:lone?v:null,m?m[2]:null)}
+$('#go').onclick=search;$('#q').onkeydown=e=>{if(e.key==='Enter')search()};
+
+/* Kartendetails und Preise */
+async function cardFull(id){let c=await get('de/cards/'+encodeURIComponent(id));if(!c.pricing||!c.pricing.cardmarket){try{const en=await get('en/cards/'+encodeURIComponent(id));if(en.pricing)c={...c,pricing:en.pricing}}catch(e){}}return c}
+function priceOf(cm,variant){if(!cm)return null;const h=variant!=='normal';const k=f=>h&&cm[f+'-holo']!=null?cm[f+'-holo']:cm[f];return{trend:k('trend'),avg30:k('avg30'),avg7:k('avg7'),avg1:k('avg1'),low:k('low'),updated:cm.updated}}
+function links(c,setName){const nr=c.localId+(c.set&&c.set.cardCount?'/'+c.set.cardCount.official:'');const q=encodeURIComponent(c.name+' '+nr);return `<div class="links"><a class="btn" href="https://www.cardmarket.com/de/Pokemon/Products/Search?category=-1&searchString=${encodeURIComponent(c.name+' '+(setName||''))}" target="_blank" rel="noopener">Cardmarket ↗</a><a class="btn" href="https://www.ebay.de/sch/i.html?_nkw=${encodeURIComponent('pokemon '+c.name+' '+nr+' deutsch')}&LH_Sold=1&LH_Complete=1&_sop=13" target="_blank" rel="noopener">eBay.de verkauft ↗</a></div><p class="mini">Auf Cardmarket im Produkt den Filter „Sprache: Deutsch“ setzen. Bei eBay stehen die letzten Verkäufe oben.</p>`}
+const sheet=$('#sheet');sheet.onclick=e=>{if(e.target===sheet)sheet.classList.remove('on')};
+async function openCard(id,entry){
+  $('#sh').innerHTML='<p class="status">Lade Karte …</p>';sheet.classList.add('on');
+  let c;try{c=await cardFull(id)}catch(e){$('#sh').innerHTML='<p class="status">Karte konnte nicht geladen werden.</p>';return}
+  const vars=c.variants||{};const opts=[['normal','Normal'],['holo','Holo'],['reverse','Reverse Holo'],['firstEdition','1. Edition']].filter(([k])=>vars[k]);if(!opts.length)opts.push(['normal','Normal']);
+  const e=entry||{variant:opts[0][0],cond:'NM',qty:1,lang:'Deutsch'};
+  const cm=c.pricing&&c.pricing.cardmarket;
+  const draw=()=>{const p=priceOf(cm,$('#var').value);$('#pr').innerHTML=p?`<div class="price">${eur(p.trend)}</div><div class="mini">Cardmarket-Trend${p.updated?' · Stand '+esc(new Date(p.updated).toLocaleDateString('de-DE')):''}</div><table><tr><td>Ab-Preis</td><td>${eur(p.low)}</td></tr><tr><td>Ø gestern</td><td>${eur(p.avg1)}</td></tr><tr><td>Ø 7 Tage</td><td>${eur(p.avg7)}</td></tr><tr><td>Ø 30 Tage</td><td>${eur(p.avg30)}</td></tr></table><p class="mini">Cardmarket mittelt über alle Sprachen. Deutsche Karten liegen oft etwas darunter.</p>`:'<p class="mini">Für diese Karte gibt es keinen Cardmarket-Preis in der Datenbank.</p>'};
+  $('#sh').innerHTML=`<div class="det"><img alt="" src="${esc(img(c,'high'))}"><div><h2>${esc(c.name)}</h2><div class="mini">${esc(c.set?c.set.name:'')} · ${esc(c.localId)}${c.set&&c.set.cardCount?'/'+esc(c.set.cardCount.official):''}${c.rarity?' · '+esc(c.rarity):''}</div><div id="pr"></div></div></div>
+  <div class="grid2"><div><label for="var">Variante</label><select id="var">${opts.map(([k,l])=>`<option value="${k}"${k===e.variant?' selected':''}>${l}</option>`).join('')}</select></div><div><label for="cond">Zustand</label><select id="cond">${['NM','EX','GD','LP','PL'].map(k=>`<option${k===e.cond?' selected':''}>${k}</option>`).join('')}</select></div><div><label for="lang">Sprache</label><select id="lang">${['Deutsch','Englisch','Japanisch','Andere'].map(k=>`<option${k===e.lang?' selected':''}>${k}</option>`).join('')}</select></div><div><label for="qty">Anzahl</label><input id="qty" type="number" min="1" inputmode="numeric" value="${+e.qty||1}"></div></div>
+  ${links(c,c.set&&c.set.name)}
+  <div class="row"><button class="pri" id="add">${entry?'Speichern':'Zur Sammlung hinzufügen'}</button>${entry?'<button id="del">Entfernen</button>':''}<button id="cls">Schließen</button></div>`;
+  draw();$('#var').onchange=draw;$('#cls').onclick=()=>sheet.classList.remove('on');
+  $('#add').onclick=()=>{const v=$('#var').value,p=priceOf(cm,v);const rec={key:entry?entry.key:Date.now().toString(36)+Math.random().toString(36).slice(2,6),id:c.id,name:c.name,set:c.set?c.set.name:'',nr:c.localId+(c.set&&c.set.cardCount?'/'+c.set.cardCount.official:''),image:c.image||'',variant:v,cond:$('#cond').value,lang:$('#lang').value,qty:Math.max(1,+$('#qty').value||1),price:p?p.trend:null,priceDate:p?p.updated:null,added:entry?entry.added:new Date().toISOString()};
+    if(entry)coll=coll.map(x=>x.key===entry.key?rec:x);else coll.unshift(rec);save();sheet.classList.remove('on');
+    if(entry)renderColl();else st('„'+c.name+'“ ist in deiner Sammlung.');};
+  if(entry)$('#del').onclick=()=>{coll=coll.filter(x=>x.key!==entry.key);save();sheet.classList.remove('on');renderColl()};
+}
+
+/* Sammlung */
+function renderTot(){$('#tot').textContent=eur(coll.reduce((s,x)=>s+(x.price||0)*x.qty,0))}
+function renderColl(){const f=norm($('#filter').value);let a=coll.filter(x=>!f||norm(x.name+x.set+x.nr).includes(f));const s=$('#sort').value;if(s==='val')a.sort((x,y)=>(y.price||0)-(x.price||0));if(s==='name')a.sort((x,y)=>x.name.localeCompare(y.name,'de'));
+  $('#coll').innerHTML=a.length?a.map(x=>`<div class="pocket" data-k="${esc(x.key)}" role="button" tabindex="0">${x.qty>1?`<span class="q">×${+x.qty}</span>`:''}<img loading="lazy" alt="" src="${esc(x.image?x.image+'/low.webp':'')}"><b>${esc(x.name)}</b><span>${esc(x.nr)} · ${esc(x.cond)}${x.lang!=='Deutsch'?' · '+esc(x.lang):''}</span><span class="v">${eur(x.price)}</span></div>`).join(''):'<div class="empty" style="grid-column:1/-1">Noch keine Karten. Scanne deine erste Karte.</div>';
+  $('#cst').textContent=coll.length?coll.reduce((s,x)=>s+x.qty,0)+' Karten, '+coll.length+' verschiedene':''}
+$('#filter').oninput=renderColl;$('#sort').onchange=renderColl;
+$('#coll').onclick=e=>{const p=e.target.closest('.pocket');if(p){const x=coll.find(y=>y.key===p.dataset.k);if(x)openCard(x.id,x)}};
+$('#coll').onkeydown=e=>{if(e.key==='Enter')e.target.click()};
+$('#refresh').onclick=async()=>{$('#cst').textContent='Aktualisiere Preise …';cache.clear();let n=0;for(const x of coll){try{const c=await cardFull(x.id);const p=priceOf(c.pricing&&c.pricing.cardmarket,x.variant);if(p){x.price=p.trend;x.priceDate=p.updated;n++}}catch(e){}}save();renderColl();$('#cst').textContent=n+' Preise aktualisiert.'};
+$('#exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(coll,null,1)],{type:'application/json'}));a.download='pokemon-sammlung-'+new Date().toLocaleDateString('sv')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);$('#cst').textContent='Sicherung gespeichert.'};
+$('#imp').onchange=e=>{const f=e.target.files[0];if(!f)return;f.text().then(t=>{const a=JSON.parse(t);if(!Array.isArray(a))throw 0;const ks=new Set(coll.map(x=>x.key));coll=coll.concat(a.filter(x=>x&&x.id&&!ks.has(x.key)));save();renderColl();$('#cst').textContent='Import fertig.'}).catch(()=>$('#cst').textContent='Datei ist kein gültiger Export.');e.target.value=''};
+renderTot();
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+}
+</script>
+</body>
+</html>
