@@ -118,6 +118,8 @@ async function get(path){if(cache.has(path))return cache.get(path);const p=fetch
 let setsP=null;const sets=()=>setsP||(setsP=get('de/sets').then(a=>Object.fromEntries(a.map(s=>[s.id,s]))));
 const img=(c,q='low')=>c.image?c.image+'/'+q+'.webp':'';
 
+const norm=s=>s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
+function sim(a,b){a=norm(a);b=norm(b);if(!a||!b)return 0;if(a===b)return 1;if(a.includes(b)||b.includes(a))return .8;let m=0;for(let i=0;i<a.length-1;i++)if(b.includes(a.slice(i,i+2)))m++;return m/Math.max(a.length-1,1)*.7}
 /* Tabs */
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id==='v-'+b.dataset.v));if(b.dataset.v==='coll')renderColl()});
 
@@ -164,13 +166,16 @@ function cropFromSource(sw,sh,vw,vh){
   const x=Math.max(0,(fx-fw*p+ox)/s),y=Math.max(0,(fy-fh*p+oy)/s);
   return {x,y,w:Math.min(sw-x,fw*(1+2*p)/s),h:Math.min(sh-y,fh*(1+2*p)/s)};
 }
-/* Ausschnitt vergrößern, graustufen, Otsu-Schwelle */
-function strip(src,r,top,hgt,left=0,wid=1,target=1800){
+/* Ausschnitt vergrößern; bin=false: Graustufen mit Kontraststreckung, bin=true: Otsu-Schwarzweiß */
+function strip(src,r,top,hgt,left=0,wid=1,target=1800,bin=false){
   const sw=r.w*wid,sh=r.h*hgt,sc=Math.min(4,Math.max(1,target/sw));const c=document.createElement('canvas');c.width=Math.round(sw*sc);c.height=Math.round(sh*sc);
   const g=c.getContext('2d',{willReadFrequently:true});g.imageSmoothingQuality='high';g.drawImage(src,r.x+r.w*left,r.y+r.h*top,sw,sh,0,0,c.width,c.height);
   const im=g.getImageData(0,0,c.width,c.height),d=im.data,hist=new Array(256).fill(0);
   for(let i=0;i<d.length;i+=4){const v=(d[i]*.3+d[i+1]*.59+d[i+2]*.11)|0;d[i]=v;hist[v]++}
-  const tot=d.length/4;let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];let sB=0,wB=0,best=0,th=128;
+  const tot=d.length/4;
+  if(!bin){let lo=0,hi=255,acc=0;for(let i=0;i<256;i++){acc+=hist[i];if(acc>tot*.02){lo=i;break}}acc=0;for(let i=255;i>=0;i--){acc+=hist[i];if(acc>tot*.02){hi=i;break}}const k=255/Math.max(1,hi-lo);
+    for(let i=0;i<d.length;i+=4){const v=Math.max(0,Math.min(255,(d[i]-lo)*k));d[i]=d[i+1]=d[i+2]=v}g.putImageData(im,0,0);return c}
+  let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];let sB=0,wB=0,best=0,th=128;
   for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=tot-wB;if(!wF)break;sB+=i*hist[i];const mB=sB/wB,mF=(sum-sB)/wF,b=wB*wF*(mB-mF)**2;if(b>best){best=b;th=i}}
   let dark=0;for(let i=0;i<d.length;i+=4)if(d[i]<th)dark++;const inv=dark>tot/2;
   for(let i=0;i<d.length;i+=4){let v=d[i]<th?0:255;if(inv)v=255-v;d[i]=d[i+1]=d[i+2]=v}
@@ -184,17 +189,36 @@ let worker=null;
 async function ocr(canvas,mode){
   if(!window.Tesseract)throw new Error('Texterkennung lädt noch, bitte gleich nochmal');
   if(!worker){st('Texterkennung wird geladen (einmalig, ca. 10 MB) …');worker=await Tesseract.createWorker(['deu','eng'])}
-  await worker.setParameters(mode==='num'?{tessedit_pageseg_mode:'11',tessedit_char_whitelist:'0123456789/ ABCDEFGHIJKLMNOPQRSTUVWXYZ'}:{tessedit_pageseg_mode:mode==='name'?'7':'11',tessedit_char_whitelist:''});
+  await worker.setParameters(mode==='num'?{tessedit_pageseg_mode:'6',tessedit_char_whitelist:'0123456789/'}:{tessedit_pageseg_mode:'6',tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÜabcdefghijklmnopqrstuvwxyzäöüß-. 0123456789'});
   const {data}=await worker.recognize(canvas);return data.text||'';
 }
-function parseNum(t){t=t.replace(/[Oo]/g,'0').replace(/[Il|]/g,'1');const m=[...t.matchAll(/(\d{1,3})\s*[\/7]\s*(\d{2,3})/g)].find(m=>+m[2]>=20&&+m[1]>0);return m?[m[1],m[2]]:null}
-function parseName(t){return (t.split('\n').map(l=>l.replace(/[^A-Za-zÄÖÜäöüß\- ]/g,' ').replace(/\s+/g,' ').trim()).flatMap(l=>l.split(' ')).filter(w=>w.length>3&&!/^(basis|phase|stufe|entwickelt|aus|kp|hp)$/i.test(w)).sort((a,b)=>b.length-a.length)[0]||'')}
+/* Kartennummer: bevorzugt dreistellig/dreistellig wie 073/128 */
+function parseNum(t){
+  const all=[...t.replace(/[Oo]/g,'0').replace(/[Il|]/g,'1').matchAll(/(\d{1,3})\s*\/\s*(\d{2,3})/g)].map(m=>[m[1],m[2]]).filter(m=>+m[1]>=20&&+m[0]>0);
+  return all.find(m=>m[0].length===3&&m[1].length===3)||all.find(m=>+m[0]<=+m[1]*1.6)||null;
+}
+/* Alle deutschen Karten einmal laden (für Namensabgleich und schnelle Suche) */
+let allP=null;const allCards=()=>allP||(allP=get('de/cards').then(a=>{const names=new Map();for(const c of a){const k=norm(c.name);if(k.length>2&&!names.has(k))names.set(k,c.name)}return{cards:a,names:[...names]}}).catch(e=>{allP=null;throw e}));
+function lev(a,b){const m=a.length,n=b.length;if(!m||!n)return Math.max(m,n);let p=Array.from({length:n+1},(_,j)=>j);for(let i=1;i<=m;i++){const q=[i];for(let j=1;j<=n;j++)q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=q}return p[n]}
+async function matchName(text){
+  const words=text.split(/[\s|]+/).map(w=>w.replace(/[^A-Za-zÄÖÜäöüß-]/g,'')).filter(w=>w.length>=3&&!/^(basis|phase|stufe|entwickelt|aus|kp|hp)$/i.test(w));
+  const grams=[...words];for(let i=0;i<words.length-1;i++)grams.push(words[i]+' '+words[i+1]);
+  let idx;try{idx=await allCards()}catch(e){return {name:words.sort((a,b)=>b.length-a.length)[0]||'',score:0}}
+  let best={name:'',score:0};
+  for(const g of grams){const k=norm(g);if(k.length<3)continue;for(const [nk,nm] of idx.names){if(Math.abs(nk.length-k.length)>3&&!nk.startsWith(k)&&!k.startsWith(nk))continue;const s=1-lev(k,nk)/Math.max(k.length,nk.length);if(s>best.score)best={name:nm,score:s}}}
+  return best;
+}
 async function readCard(src,r){
-  /* Nummer: unten links, dann unten rechts, dann ganzer unterer Rand */
-  let num=null,raw='';
-  for(const [l,w] of [[0,.55],[.45,.55],[0,1]]){const sc=strip(src,r,.84,.16,l,w);if(l===0&&w<1)dshow(sc);const t=await ocr(sc,'num');diag('Nummer-Bereich '+(l?'rechts':w<1?'links':'ganz')+': '+JSON.stringify(t.replace(/\s+/g,' ').trim()));raw+=t+' ';num=parseNum(t);if(num)break}
-  const ns=strip(src,r,.01,.13,0,.75,1400);dshow(ns);const nt=await ocr(ns,'name');diag('Namens-Bereich: '+JSON.stringify(nt.replace(/\s+/g,' ').trim()));const name=parseName(nt);
-  return {num,name,raw:raw.replace(/\s+/g,' ').trim()};
+  /* Nummer unten links (enger Streifen, dann breiter), jeweils Graustufen und Schwarzweiß */
+  let num=null;
+  for(const [t,h,l,w] of [[.86,.11,0,.5],[.83,.16,0,.62],[.83,.16,.38,.62]]){
+    for(const bin of [false,true]){const sc=strip(src,r,t,h,l,w,1600,bin);if(!bin&&l===0&&h<.12)dshow(sc);const tx=await ocr(sc,'num');diag('Nummer '+(l?'rechts':'links')+(bin?' s/w':'')+': '+JSON.stringify(tx.replace(/\s+/g,' ').trim()));num=parseNum(tx);if(num)break}
+    if(num)break;
+  }
+  /* Name oben, Abgleich mit allen deutschen Kartennamen */
+  let name='',score=0;
+  for(const bin of [false,true]){const ns=strip(src,r,.02,.11,.08,.62,1400,bin);if(!bin)dshow(ns);const nt=await ocr(ns,'name');const m=await matchName(nt);diag('Name'+(bin?' s/w':'')+': '+JSON.stringify(nt.replace(/\s+/g,' ').trim())+' → '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');if(m.score>score){name=m.name;score=m.score}if(score>=.8)break}
+  return {num,name:score>=.55?name:'',score};
 }
 async function scanFrom(src,sw,sh,fromCam){
   const box=$('#cam').getBoundingClientRect();
@@ -208,26 +232,25 @@ async function grabSharpest(){
   frames.sort((a,b)=>b[0]-a[0]);return frames[0][1];
 }
 async function takeStill(){
-  /* Echtes Foto (höhere Auflösung, eigener Fokus), wenn das Handy es kann */
   if(window.ImageCapture&&track){try{const b=await new ImageCapture(track).takePhoto();const bm=await createImageBitmap(b);const c=document.createElement('canvas');c.width=bm.width;c.height=bm.height;c.getContext('2d').drawImage(bm,0,0);if(Math.abs(c.width/c.height-vid.videoWidth/vid.videoHeight)<.05)return c}catch(e){}}
   return null;
 }
 function done(res){
   const parts=[res.name,res.num&&res.num.join('/')].filter(Boolean);
   $('#q').value=parts.join(' ');
-  if(!parts.length){st('Nichts lesbar. Tipp: Licht von der Seite (keine Spiegelung), Karte ruhig halten, aufs Bild tippen zum Scharfstellen. Oder Nummer unten eintippen.');return false}
+  if(!parts.length){st('Nichts lesbar. Tipp: Licht von der Seite (keine Spiegelung), Karte ruhig halten, aufs Bild tippen zum Scharfstellen. Oder Name bzw. Nummer unten eintippen.');return false}
   st('Gelesen: '+parts.join(' · ')+'. Suche passende Karten …');findCards(res.name,res.num&&res.num[0],res.num&&res.num[1]);return true;
 }
 $('#shoot').onclick=async()=>{
   if(!stream||!vid.videoWidth){$('#file').click();return}
-  const b=$('#shoot');b.disabled=true;dlog.length=0;$('#dimg').innerHTML='';diag(camInfo());
+  const b=$('#shoot');b.disabled=true;dlog.length=0;$('#dimg').innerHTML='';diag(camInfo());allCards().catch(()=>{});
   try{
     let res=null;
-    for(let a=1;a<=3;a++){
-      st(a===1?'Stelle scharf und lese Karte …':'Versuch '+a+' von 3 …');
+    for(let a=1;a<=2;a++){
+      st(a===1?'Stelle scharf und lese Karte …':'Zweiter Versuch …');
       if(a===1)await focusAt(.5,.85);
       const c=(a===1&&!torch&&await takeStill())||await grabSharpest();
-      res=await scanFrom(c,c.width,c.height,true);if(res.num)break;
+      res=await scanFrom(c,c.width,c.height,true);if(res.num&&res.name)break;
     }
     done(res);
   }catch(e){st('Fehler beim Scannen: '+e.message)}finally{b.disabled=false}
@@ -235,22 +258,30 @@ $('#shoot').onclick=async()=>{
 $('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;e.target.value='';createImageBitmap(f).then(async bm=>{const c=document.createElement('canvas');const k=Math.min(1,3000/Math.max(bm.width,bm.height));c.width=bm.width*k;c.height=bm.height*k;c.getContext('2d').drawImage(bm,0,0,c.width,c.height);st('Lese Foto …');try{done(await scanFrom(c,c.width,c.height,false))}catch(err){st('Fehler: '+err.message)}}).catch(()=>st('Foto konnte nicht geöffnet werden.'))};
 
 /* Suche */
-const norm=s=>s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
-function sim(a,b){a=norm(a);b=norm(b);if(!a||!b)return 0;if(a===b)return 1;if(a.includes(b)||b.includes(a))return .8;let m=0;for(let i=0;i<a.length-1;i++)if(b.includes(a.slice(i,i+2)))m++;return m/Math.max(a.length-1,1)*.7}
 async function findCards(name,no,total){
-  let list=[];
+  let list=[],S={};
   try{
-    if(no){const ids=[...new Set([no,String(+no),no.padStart(3,'0')])];const res=await Promise.all(ids.map(i=>get('de/cards?localId=eq:'+encodeURIComponent(i)).catch(()=>[])));list=res.flat()}
-    if(no&&total){const S=await sets();const t=+total;const f=list.filter(c=>{const s=S[c.id.slice(0,c.id.lastIndexOf('-'))];return s&&s.cardCount&&(s.cardCount.official===t||s.cardCount.total===t)});if(f.length)list=f}
-    if(name&&(!list.length||list.length>12)){const byName=await get('de/cards?name='+encodeURIComponent(name.split(' ')[0])).catch(()=>[]);list=no?byName.filter(c=>+c.localId===+no).concat(list):byName.concat(list)}
+    S=await sets();
+    const setOf=c=>S[c.id.slice(0,c.id.lastIndexOf('-'))];
+    const totOk=c=>{const s=setOf(c);return s&&s.cardCount&&(s.cardCount.official===+total||s.cardCount.total===+total)};
+    let all=null;try{all=(await allCards()).cards}catch(e){}
+    if(all){
+      /* Punkte: Nummer +2, Setgröße +2, Name bis +3 */
+      const sc=c=>(no&&+c.localId===+no?2:0)+(total&&no&&+c.localId===+no&&totOk(c)?2:0)+(name?sim(c.name,name)*3:0);
+      list=all.map(c=>[sc(c),c]).filter(([s])=>s>=(name&&no?2.5:name?2.1:2)).sort((a,b)=>b[0]-a[0]).map(x=>x[1]);
+      if(no&&total&&!list.length)diag('Keine Karte mit '+no+'/'+total+' in der Datenbank. Evtl. ist das Set noch nicht erfasst.');
+    }else{
+      if(no){const ids=[...new Set([no,String(+no),no.padStart(3,'0')])];const res=await Promise.all(ids.map(i=>get('de/cards?localId=eq:'+encodeURIComponent(i)).catch(()=>[])));list=res.flat()}
+      if(no&&total){const f=list.filter(totOk);if(f.length)list=f}
+      if(name&&(!list.length||list.length>12)){const byName=await get('de/cards?name='+encodeURIComponent(name.split(' ')[0])).catch(()=>[]);list=no?byName.filter(c=>+c.localId===+no).concat(list):byName.concat(list)}
+      if(name)list.sort((a,b)=>sim(b.name,name)-sim(a.name,name));
+    }
   }catch(e){st('Kartendatenbank nicht erreichbar: '+e.message);diag('Suche Fehler: '+e.message);return}
-  diag('Suche: Name='+JSON.stringify(name)+' Nr='+no+'/'+total+' → '+list.length+' Treffer');
   const seen=new Set();list=list.filter(c=>!seen.has(c.id)&&seen.add(c.id));
-  if(name)list.sort((a,b)=>sim(b.name,name)-sim(a.name,name));
+  diag('Suche: Name='+JSON.stringify(name)+' Nr='+no+'/'+total+' → '+list.length+' Treffer');
   list=list.slice(0,24);
-  const S=await sets().catch(()=>({}));
   $('#cands').innerHTML=list.map(c=>{const s=S[c.id.slice(0,c.id.lastIndexOf('-'))];return `<button class="cand" data-id="${esc(c.id)}"><img loading="lazy" alt="" src="${esc(img(c))}"><b>${esc(c.name)}</b><small>${esc(s?s.name:'')} · ${esc(c.localId)}${s&&s.cardCount?'/'+esc(s.cardCount.official):''}</small></button>`}).join('');
-  st(list.length?(list.length===1?'Eine Karte gefunden, bitte bestätigen.':list.length+' Treffer. Tippe auf die richtige Karte.'):'Keine Karte gefunden. Versuch es mit dem Namen in der Suche.');
+  st(list.length?(list.length===1?'Eine Karte gefunden, bitte bestätigen.':list.length+' Treffer. Die beste steht vorne, tippe auf die richtige Karte.'):'Keine Karte gefunden. Versuch es mit dem Namen in der Suche.');
   if(list.length===1)openCard(list[0].id);
 }
 $('#cands').onclick=e=>{const b=e.target.closest('.cand');if(b)openCard(b.dataset.id)};
