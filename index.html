@@ -198,7 +198,7 @@ function strip(src,r,top,hgt,left=0,wid=1,target=1800,bin=false,inv0=false){
   g.putImageData(im,0,0);return c;
 }
 const dlog=[];function diag(t){dlog.push(t);$('#dtxt').textContent=dlog.slice(-30).join('\n')}
-function dshow(c,lab){const f=document.createElement('figure');f.style.margin='0';const i=new Image();i.alt=lab;i.src=c.toDataURL('image/jpeg',.7);const cap=document.createElement('figcaption');cap.className='mini';cap.textContent=lab;f.append(cap,i);$('#dimg').append(f);while($('#dimg').children.length>2)$('#dimg').firstChild.remove()}
+function dshow(c,lab){const f=document.createElement('figure');f.style.margin='0';const i=new Image();i.alt=lab;i.src=c.toDataURL('image/jpeg',.7);const cap=document.createElement('figcaption');cap.className='mini';cap.textContent=lab;f.append(cap,i);$('#dimg').append(f);while($('#dimg').children.length>3)$('#dimg').firstChild.remove()}
 function camInfo(){if(!track)return 'keine Kamera';const s=track.getSettings?track.getSettings():{},c=track.getCapabilities?track.getCapabilities():{};return 'Kamera: '+(track.label||'?')+' | '+s.width+'x'+s.height+' | Fokus: '+(c.focusMode?c.focusMode.join('/'):'nicht steuerbar')+(s.focusMode?' (aktiv: '+s.focusMode+')':'')+' | Zoom: '+(c.zoom?c.zoom.min+'–'+c.zoom.max+' (aktiv '+s.zoom+')':'nein')+' | Licht: '+(c.torch?'ja':'nein')}
 $('#dcheck').onclick=async()=>{dlog.length=0;diag(navigator.userAgent);diag(camInfo());diag('Texterkennung geladen: '+(window.Tesseract?'ja':'nein'));try{const t=performance.now();const a=await fetch(API+'de/cards?localId=eq:006').then(r=>r.json());diag('Kartendatenbank: OK, '+a.length+' Karten mit Nr. 006 ('+Math.round(performance.now()-t)+' ms)')}catch(e){diag('Kartendatenbank: FEHLER '+e.message)}};
 let worker=null,workerP=null;
@@ -207,7 +207,7 @@ function getWorker(){if(worker)return Promise.resolve(worker);if(!window.Tessera
   if(!workerP)workerP=withTimeout(Tesseract.createWorker('eng',1),90000,'Texterkennung konnte nicht geladen werden (Internet langsam?). Bitte nochmal versuchen.').then(w=>worker=w).catch(e=>{workerP=null;throw e});return workerP}
 async function ocr(canvas,mode,blocks){
   if(!worker){const prev=$('#st').textContent;st('Texterkennung wird geladen (einmalig, ca. 4 MB) …');await getWorker();st(prev)}
-  const P={words:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},name:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},
+  const P={words:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},name:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},word:{tessedit_pageseg_mode:'8',tessedit_char_whitelist:''},
     num8:{tessedit_pageseg_mode:'8',tessedit_char_whitelist:'0123456789/'},num13:{tessedit_pageseg_mode:'13',tessedit_char_whitelist:'0123456789/'}}[mode];
   await worker.setParameters(P);
   try{const {data}=await withTimeout(worker.recognize(canvas,{},blocks?{text:true,blocks:true}:{text:true}),45000,'Texterkennung zu langsam auf diesem Gerät.');return data}
@@ -239,15 +239,17 @@ function rankCards(all,setInfo,name,pairs,sim){
   for(const c of all){
     const k=c.id.slice(0,c.id.lastIndexOf('-')),s=setInfo[k];let ns=0;
     let w=0;if(pairs.size&&s&&s.cardCount){const n=+c.localId;w=Math.max(pairs.get(n+'/'+s.cardCount.official)||0,pairs.get(n+'/'+s.cardCount.total)||0);if(w)ns=2+Math.min(w,6)*.4}
-    const nm=name?sim(c.name,name):0;
-    const score=ns+nm*3;
-    if((ns>0&&(name?nm>=.5:w>=.8))||nm>=.7)res.push([score,s?s.idx:-1,c,w,nm]);
+    const nm=name?sim(c.name,name):0,strong=w>=2;
+    /* sichere Nummer schlägt unsicheren Namen; ein Name unter 80 % zählt dann nicht */
+    const score=ns+(nm>=.8||!strong?nm*3:0);
+    if(strong||(w>0&&(name?nm>=.5:w>=.8))||nm>=.7)res.push([score,s?s.idx:-1,c,w,nm]);
   }
   res.sort((a,b)=>b[0]-a[0]||b[1]-a[1]);
   return res.map(x=>Object.assign(x[2],{_w:x[3],_nm:x[4]}));
 }
 /* Alle deutschen Karten einmal laden (für Namensabgleich und schnelle Suche) */
-let allP=null;const allCards=()=>allP||(allP=get('de/cards').then(a=>{const names=new Map();for(const c of a){const k=norm(c.name);if(k.length>2&&!names.has(k))names.set(k,c.name)}return{cards:a,names:[...names]}}).catch(e=>{allP=null;throw e}));
+const POCKET=/^(A\d+[a-z]?|B\d+[a-z]?|P-[A-Z])-/;
+let allP=null;const allCards=()=>allP||(allP=get('de/cards').then(a=>{a=a.filter(c=>!POCKET.test(c.id));const names=new Map();for(const c of a){const k=norm(c.name);if(k.length>2&&!names.has(k))names.set(k,c.name)}return{cards:a,names:[...names]}}).catch(e=>{allP=null;throw e}));
 function lev(a,b){const m=a.length,n=b.length;if(!m||!n)return Math.max(m,n);let p=Array.from({length:n+1},(_,j)=>j);for(let i=1;i<=m;i++){const q=[i];for(let j=1;j<=n;j++)q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=q}return p[n]}
 async function matchName(text){
   const words=text.split(/[\s|]+/).map(w=>w.replace(/[^A-Za-zÄÖÜäöüß-]/g,'')).filter(w=>w.length>=3&&!/^(basis|phase|stufe|entwickelt|aus|kp|hp)$/i.test(w));
@@ -289,9 +291,25 @@ async function readNumber(src,r,fromCam){
 let validP=null;function validPairs(){return validP||(validP=Promise.all([withTimeout(allCards(),10000,'x'),sets()]).then(([x,S])=>{const v=new Set();for(const c of x.cards){const s=S[c.id.slice(0,c.id.lastIndexOf('-'))];if(s&&s.cardCount){v.add(+c.localId+'/'+s.cardCount.official);v.add(+c.localId+'/'+s.cardCount.total)}}return v}).catch(()=>{validP=null;return null}))}
 function bestPair(m){let b=null,bw=0;for(const [k,w] of m)if(w>bw){b=k;bw=w}return b}
 async function readName(src,r){
-  let name='',score=0;st('Lese den Kartennamen …');
-  for(const inv of [false,true]){const ns=strip(src,r,.02,.16,.06,.64,900,false,inv);if(!inv)dshow(ns,'Namens-Ausschnitt');const nt=(await ocr(ns,'name')).text;const m=await matchName(nt);diag('Name'+(inv?' (inv)':'')+': '+JSON.stringify(nt.replace(/\s+/g,' ').trim())+' → '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');if(m.score>score){name=m.name;score=m.score}if(score>=.8)break}
-  return score>=.55?name:'';
+  let best={name:'',score:0};st('Lese den Kartennamen …');
+  const reg=strip(src,r,0,.22,.02,.78,1000,false);dshow(reg,'Oberer Kartenrand (Name)');
+  for(const inv of [false,true]){
+    const c=inv?sub(reg,0,0,reg.width,reg.height,reg.height,true):reg;const d=await ocr(c,'words',true);
+    const m=await matchName(d.text||'');diag('Name'+(inv?' (inv)':'')+': '+JSON.stringify((d.text||'').replace(/\s+/g,' ').trim())+' → '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');
+    if(m.score>best.score)best=m;if(best.score>=.85)break;
+    /* einzelne Wörter eng ausschneiden und nochmal lesen */
+    const words=[];for(const b of d.blocks||[])for(const p of b.paragraphs||[])for(const l of p.lines||[])for(const w of l.words||[])words.push(w);
+    for(const w of words.filter(w=>{const b=w.bbox,hh=b.y1-b.y0,ww=b.x1-b.x0;return hh>=14&&ww>=hh*1.2&&/[A-Za-zÄÖÜäöü]{2,}/.test(w.text)&&!/^(basis|phase|kp|hp)$/i.test(w.text)}).sort((a,b)=>(b.bbox.x1-b.bbox.x0)-(a.bbox.x1-a.bbox.x0)).slice(0,4)){
+      const b=w.bbox,hh=b.y1-b.y0,x=Math.max(0,b.x0-hh*.4),y=Math.max(0,b.y0-hh*.25),x2=Math.min(reg.width,b.x1+hh*.4),y2=Math.min(reg.height,b.y1+hh*.25);
+      const t=(await ocr(sub(reg,x,y,x2-x,y2-y,90,inv),'word')).text;const mm=await matchName(t);
+      diag('  Wort „'+w.text+'“: '+JSON.stringify(t.trim())+' → '+(mm.name||'–')+' ('+Math.round(mm.score*100)+' %)');
+      if(mm.score>best.score)best=mm;if(best.score>=.85)break;
+    }
+    if(best.score>=.85)break;
+  }
+  /* Rückfall: schmaler Streifen direkt um die Namenszeile */
+  if(best.score<.85)for(const [t,hh] of [[.02,.14],[.05,.14]]){const ns=strip(src,r,t,hh,.06,.64,900,false);const tx=(await ocr(ns,'name')).text;const m=await matchName(tx);diag('Name (Streifen '+t+'): '+JSON.stringify(tx.replace(/\s+/g,' ').trim())+' → '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');if(m.score>best.score)best=m;if(best.score>=.85)break}
+  return best.score>=.6?best.name:'';
 }
 async function scanFrom(src,sw,sh,fromCam){
   const box=$('#cam').getBoundingClientRect();
