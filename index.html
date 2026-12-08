@@ -89,7 +89,7 @@ nav svg{width:44px;height:28px;padding:2px 10px}
   </div>
   <div class="row">
     <button class="pri" id="shoot">Karte scannen</button>
-    <label class="btn" for="file">Foto</label><input type="file" id="file" accept="image/*" capture="environment" hidden>
+    <label class="btn" for="file">Foto</label><input type="file" id="file" accept="image/*" hidden>
   </div>
   <p class="status" id="st">Kamera wird gestartet …</p>
   <div class="row"><input id="q" placeholder="Oder suchen: Name oder Nummer, z. B. Glurak 006/165" enterkeyhint="search"><button id="go">Suchen</button></div>
@@ -262,47 +262,57 @@ async function matchName(text){
 }
 let lastWords='';
 /* Nummer lesen: 1) Textstellen am unteren Rand finden, 2) jede eng ausschneiden und nur Ziffern lesen */
+/* Lokale Schwelle: hilft bei hellem Hintergrund (Foto), wenn die normale Texterkennung die Nummer übersieht */
+function adaptive(src,R=25,C=12){const w=src.width,h=src.height,c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(src,0,0);const im=g.getImageData(0,0,w,h),d=im.data;
+  const I=new Float64Array((w+1)*(h+1));for(let y=0;y<h;y++){let row=0;for(let x=0;x<w;x++){row+=d[(y*w+x)*4];I[(y+1)*(w+1)+x+1]=I[y*(w+1)+x+1]+row}}
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const x0=Math.max(0,x-R),y0=Math.max(0,y-R),x1=Math.min(w,x+R+1),y1=Math.min(h,y+R+1);const m=(I[y1*(w+1)+x1]-I[y0*(w+1)+x1]-I[y1*(w+1)+x0]+I[y0*(w+1)+x0])/((x1-x0)*(y1-y0));const i=(y*w+x)*4,v=d[i]>m-C?255:0;d[i]=d[i+1]=d[i+2]=v}
+  g.putImageData(im,0,0);return c}
 async function readNumber(src,r,fromCam){
   const reg=fromCam?strip(src,r,.80,.20,0,1,1000,false):strip(src,r,0,1,0,1,1400,false);
   dshow(reg,fromCam?'Unterer Kartenrand':'Ganzes Foto');
   st('Suche die Kartennummer …');
-  const t0=performance.now();
-  const d=await ocr(reg,'words',true);
-  const words=[];for(const b of d.blocks||[])for(const p of b.paragraphs||[])for(const l of p.lines||[])for(const w of l.words||[])words.push(w);
-  const texts=words.map(w=>w.text);lastWords=d.text||'';
-  diag('Textstellen: '+words.map(w=>w.text).join(' ')+' ('+Math.round(performance.now()-t0)+' ms)');
-  const boxes=words.filter(w=>{const b=w.bbox,hh=b.y1-b.y0,ww=b.x1-b.x0;return hh>=10&&hh<=reg.height*.6&&ww>=20&&!(w.confidence>70&&/^[A-Za-zÄÖÜäöüß.,'’-]{3,}$/.test(w.text))})
-    .sort((a,b)=>(/[\d\/]/.test(b.text)?1:0)-(/[\d\/]/.test(a.text)?1:0)).slice(0,6);
-  st('Lese die Kartennummer …');
-  let shown=false;const valid=await validPairs();
-  for(const w of boxes){
-    const b=w.bbox,hh=b.y1-b.y0;let hit=false;
-    for(const [mx,my,H,inv] of [[.1,0,140,false],[.1,0,140,true],[0,-.1,140,true],[.1,0,100,false],[.25,.1,100,true]]){
-      const x=Math.max(0,b.x0-hh*mx),y=Math.max(0,b.y0-hh*my),x2=Math.min(reg.width,b.x1+hh*mx),y2=Math.min(reg.height,b.y1+hh*my);
-      const c=sub(reg,x,y,x2-x,y2-y,H,inv);const t=(await ocr(c,'num8')).text.trim();
-      if(t){texts.push(t);diag('  „'+w.text+'“ '+(inv?'inv ':'')+H+'px: '+t)}
-      const good=numCands(t).filter(p=>valid?valid.has(p[0]+'/'+p[1]):p[2]>=3);
-      if(good.length){if(!shown){dshow(c,'Gelesene Nummer');shown=true}hit=true;break}
+  const valid=await validPairs();const texts=[];let shown=false;
+  const okPair=p=>!valid||valid.has(p[0]+'/'+p[1]);
+  async function pass(img,label){
+    const t0=performance.now();const d=await ocr(img,'words',true);
+    const words=[];for(const b of d.blocks||[])for(const p of b.paragraphs||[])for(const l of p.lines||[])for(const w of l.words||[])words.push(w);
+    if(!label)lastWords=d.text||'';texts.push(...words.map(w=>w.text));
+    diag((label||'Textstellen')+': '+words.map(w=>w.text).join(' ')+' ('+Math.round(performance.now()-t0)+' ms)');
+    const boxes=words.filter(w=>{const b=w.bbox,hh=b.y1-b.y0,ww=b.x1-b.x0;return hh>=10&&hh<=reg.height*.6&&ww>=20&&!(w.confidence>70&&/^[A-Za-zÄÖÜäöüß.,'’-]{3,}$/.test(w.text))})
+      .sort((a,b)=>(/\//.test(b.text)?2:/\d/.test(b.text)?1:0)-(/\//.test(a.text)?2:/\d/.test(a.text)?1:0)).slice(0,6);
+    st('Lese die Kartennummer …');
+    for(const w of boxes){
+      const b=w.bbox,hh=b.y1-b.y0;let hit=false;
+      for(const [mx,my,H,inv] of [[.1,0,140,false],[.1,0,140,true],[0,-.1,140,true],[.1,0,100,false],[.25,.1,100,true]]){
+        const x=Math.max(0,b.x0-hh*mx),y=Math.max(0,b.y0-hh*my),x2=Math.min(reg.width,b.x1+hh*mx),y2=Math.min(reg.height,b.y1+hh*my);
+        const c=sub(reg,x,y,x2-x,y2-y,H,inv);const t=(await ocr(c,'num8')).text.trim();
+        if(t){texts.push(t);diag('  „'+w.text+'“ '+(inv?'inv ':'')+H+'px: '+t)}
+        const good=numCands(t).filter(p=>valid?valid.has(p[0]+'/'+p[1]):p[2]>=3);
+        if(good.length){if(!shown){dshow(c,'Gelesene Nummer');shown=true}hit=true;break}
+      }
+      if(hit&&texts.flatMap(numCands).some(p=>p[2]>=2&&okPair(p)))break;
     }
-    if(hit&&texts.flatMap(numCands).some(p=>p[2]>=2&&(!valid||valid.has(p[0]+'/'+p[1]))))break;
   }
+  await pass(reg);
+  if(fromCam&&!texts.flatMap(numCands).some(p=>p[2]>=2&&okPair(p)))await pass(adaptive(reg),'Textstellen (2. Durchgang)');
   return tally(texts.flatMap(numCands));
 }
 /* Alle gültigen Kombinationen Nummer/Setgröße aus der Datenbank */
-let validP=null;function validPairs(){return validP||(validP=Promise.all([withTimeout(allCards(),10000,'x'),sets()]).then(([x,S])=>{const v=new Set();for(const c of x.cards){const s=S[c.id.slice(0,c.id.lastIndexOf('-'))];if(s&&s.cardCount){v.add(+c.localId+'/'+s.cardCount.official);v.add(+c.localId+'/'+s.cardCount.total)}}return v}).catch(()=>{validP=null;return null}))}
-function bestPair(m){let b=null,bw=0;for(const [k,w] of m)if(w>bw){b=k;bw=w}return b}
+let validP=null,validSet=null;function validPairs(){return validP||(validP=Promise.all([withTimeout(allCards(),10000,'x'),sets()]).then(([x,S])=>{const v=new Set();for(const c of x.cards){const s=S[c.id.slice(0,c.id.lastIndexOf('-'))];if(s&&s.cardCount){v.add(+c.localId+'/'+s.cardCount.official);v.add(+c.localId+'/'+s.cardCount.total)}}validSet=v;return v}).catch(()=>{validP=null;return null}))}
+function bestPair(m){let b=null,bw=0;for(const [k,w] of m){const ww=w+(validSet&&validSet.has(k)?.01:0);if(ww>bw){b=k;bw=ww}}return b}
 async function readName(src,r){
   let best={name:'',score:0};st('Lese den Kartennamen …');
   const reg=strip(src,r,0,.22,.02,.78,1000,false);dshow(reg,'Oberer Kartenrand (Name)');
-  for(const inv of [false,true]){
-    const c=inv?sub(reg,0,0,reg.width,reg.height,reg.height,true):reg;const d=await ocr(c,'words',true);
-    const m=await matchName(d.text||'');diag('Name'+(inv?' (inv)':'')+': '+JSON.stringify((d.text||'').replace(/\s+/g,' ').trim())+' → '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');
+  for(const vv of [false,'ad',true]){
+    const inv=vv===true,ad=vv==='ad';
+    const c=inv?sub(reg,0,0,reg.width,reg.height,reg.height,true):ad?adaptive(reg):reg;const d=await ocr(c,'words',true);
+    const m=await matchName(d.text||'');diag('Name'+(inv?' (inv)':ad?' (2. Durchgang)':'')+': '+JSON.stringify((d.text||'').replace(/\s+/g,' ').trim())+' → '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');
     if(m.score>best.score)best=m;if(best.score>=.85)break;
     /* einzelne Wörter eng ausschneiden und nochmal lesen */
     const words=[];for(const b of d.blocks||[])for(const p of b.paragraphs||[])for(const l of p.lines||[])for(const w of l.words||[])words.push(w);
     for(const w of words.filter(w=>{const b=w.bbox,hh=b.y1-b.y0,ww=b.x1-b.x0;return hh>=14&&ww>=hh*1.2&&/[A-Za-zÄÖÜäöü]{2,}/.test(w.text)&&!/^(basis|phase|kp|hp)$/i.test(w.text)}).sort((a,b)=>(b.bbox.x1-b.bbox.x0)-(a.bbox.x1-a.bbox.x0)).slice(0,4)){
       const b=w.bbox,hh=b.y1-b.y0,x=Math.max(0,b.x0-hh*.4),y=Math.max(0,b.y0-hh*.25),x2=Math.min(reg.width,b.x1+hh*.4),y2=Math.min(reg.height,b.y1+hh*.25);
-      const t=(await ocr(sub(reg,x,y,x2-x,y2-y,90,inv),'word')).text;const mm=await matchName(t);
+      const t=(await ocr(sub(ad?c:reg,x,y,x2-x,y2-y,90,inv),'word')).text;const mm=await matchName(t);
       diag('  Wort „'+w.text+'“: '+JSON.stringify(t.trim())+' → '+(mm.name||'–')+' ('+Math.round(mm.score*100)+' %)');
       if(mm.score>best.score)best=mm;if(best.score>=.85)break;
     }
@@ -312,9 +322,10 @@ async function readName(src,r){
   if(best.score<.85)for(const [t,hh] of [[.02,.14],[.05,.14]]){const ns=strip(src,r,t,hh,.06,.64,900,false);const tx=(await ocr(ns,'name')).text;const m=await matchName(tx);diag('Name (Streifen '+t+'): '+JSON.stringify(tx.replace(/\s+/g,' ').trim())+' → '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');if(m.score>best.score)best=m;if(best.score>=.85)break}
   return best.score>=.6?best.name:'';
 }
-async function scanFrom(src,sw,sh,fromCam){
+async function scanFrom(src,sw,sh,fromCam,rect){
   const box=$('#cam').getBoundingClientRect();
-  const r=fromCam?cropFromSource(sw,sh,box.width,box.height):{x:0,y:0,w:sw,h:sh};
+  if(rect)fromCam=true;
+  const r=rect||(fromCam?cropFromSource(sw,sh,box.width,box.height):{x:0,y:0,w:sw,h:sh});
   let name=fromCam?await readName(src,r):'';
   const pairs=await readNumber(src,r,fromCam);
   if(!fromCam){const m=await matchName(lastWords);diag('Name aus Foto: '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');if(m.score>=.75)name=m.name}
@@ -351,7 +362,67 @@ $('#shoot').onclick=async()=>{
     done(res);
   }catch(e){st('Fehler beim Scannen: '+e.message)}finally{b.disabled=false}
 };
-$('#file').onchange=e=>{const f=e.target.files[0];if(!f)return;e.target.value='';createImageBitmap(f).then(async bm=>{const c=document.createElement('canvas');const k=Math.min(1,3000/Math.max(bm.width,bm.height));c.width=bm.width*k;c.height=bm.height*k;c.getContext('2d').drawImage(bm,0,0,c.width,c.height);st('Lese Foto …');try{done(await scanFrom(c,c.width,c.height,false))}catch(err){st('Fehler: '+err.message)}}).catch(()=>st('Foto konnte nicht geöffnet werden.'))};
+/* Foto: Karte im Bild finden, dann wie beim Live-Scan lesen */
+function findCardRect(src,W,H){
+  const k=Math.min(1,320/Math.max(W,H)),w=Math.max(8,Math.round(W*k)),h=Math.max(8,Math.round(H*k));
+  const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(src,0,0,w,h);const d=g.getImageData(0,0,w,h).data;
+  /* Hintergrundfarbe = Median der Randpixel */
+  const rs=[],gs=[],bs=[];const add=(x,y)=>{const i=(y*w+x)*4;rs.push(d[i]);gs.push(d[i+1]);bs.push(d[i+2])};
+  for(let x=0;x<w;x++){add(x,0);add(x,1);add(x,h-1);add(x,h-2)}for(let y=0;y<h;y++){add(0,y);add(1,y);add(w-1,y);add(w-2,y)}
+  const med=a=>a.sort((p,q)=>p-q)[a.length>>1],br=med(rs),bg=med(gs),bb=med(bs);
+  const dist=new Float32Array(w*h);for(let i=0;i<w*h;i++)dist[i]=Math.abs(d[i*4]-br)+Math.abs(d[i*4+1]-bg)+Math.abs(d[i*4+2]-bb);
+  let best=null;
+  for(const T of [90,60,40,120]){
+    const m=new Uint8Array(w*h);for(let i=0;i<w*h;i++)m[i]=dist[i]>T?1:0;
+    const seen=new Uint8Array(w*h),st=[];
+    for(let s0=0;s0<w*h;s0++){if(!m[s0]||seen[s0])continue;let n=0,x0=w,y0=h,x1=0,y1=0;st.push(s0);seen[s0]=1;
+      while(st.length){const q=st.pop(),x=q%w,y=(q/w)|0;n++;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+        for(const nb of [q-1,q+1,q-w,q+w]){if(nb<0||nb>=w*h||seen[nb]||!m[nb])continue;if((nb===q-1&&x===0)||(nb===q+1&&x===w-1))continue;seen[nb]=1;st.push(nb)}}
+      const bw=x1-x0+1,bh=y1-y0+1,a=bw/bh,fill=n/(bw*bh),area=bw*bh/(w*h);
+      if(area<.08||area>.97||fill<.55)continue;
+      const ok=Math.abs(a-63/88)<.2||Math.abs(a-88/63)<.35;if(!ok)continue;
+      if(!best||bw*bh>best.bw*best.bh)best={x0,y0,bw,bh,T}}
+    if(best)break;
+  }
+  if(!best)return null;
+  const p=.015,x=Math.max(0,(best.x0-best.bw*p)/k),y=Math.max(0,(best.y0-best.bh*p)/k);
+  return {x,y,w:Math.min(W-x,best.bw*(1+2*p)/k),h:Math.min(H-y,best.bh*(1+2*p)/k)};
+}
+function centerRect(W,H,f){const ch=Math.min(H*f,W*f*88/63),cw=ch*63/88;return {x:(W-cw)/2,y:(H-ch)/2,w:cw,h:ch}}
+let photoBusy=false;
+async function scanPhoto(f){
+  if(photoBusy)return;photoBusy=true;
+  const lab=$('label[for="file"]');lab.style.opacity=.5;$('#shoot').disabled=true;
+  $('#st').scrollIntoView({block:'center',behavior:'smooth'});
+  st('Foto empfangen, wird geöffnet …');dlog.length=0;$('#dimg').innerHTML='';
+  try{
+    let bm;try{bm=await createImageBitmap(f)}catch(e){const u=URL.createObjectURL(f);try{bm=await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>no(new Error('Bildformat nicht lesbar'));i.src=u})}finally{setTimeout(()=>URL.revokeObjectURL(u),5000)}}
+    const W0=bm.width||bm.naturalWidth,H0=bm.height||bm.naturalHeight;
+    const k=Math.min(1,3000/Math.max(W0,H0));const c=document.createElement('canvas');c.width=Math.round(W0*k);c.height=Math.round(H0*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
+    diag('Foto: '+W0+'x'+H0+' ('+Math.round(f.size/1024)+' KB, '+(f.type||'?')+')');
+    allCards().catch(()=>{});
+    for(let i=0;i<60&&!window.Tesseract;i++){if(i===2)st('Texterkennung wird noch geladen …');await new Promise(r=>setTimeout(r,500))}
+    const det=findCardRect(c,c.width,c.height);diag('Karte im Foto: '+(det?'gefunden':'nicht gefunden, nehme Bildmitte'));
+    const tries=[];if(det)tries.push(['Karte',det]);tries.push(['Bildmitte',centerRect(c.width,c.height,.9)],['Bildmitte klein',centerRect(c.width,c.height,.6)],['ganzes Foto',null]);
+    let res=null,bestRes=null,score=-1;
+    for(let a=0;a<tries.length;a++){
+      const [lbl,r]=tries[a];st('Lese Foto, Versuch '+(a+1)+' von '+tries.length+' ('+lbl+') …');diag('— Versuch '+(a+1)+': '+lbl);
+      let src=c,rr=r;
+      if(r){/* Karte auf Live-Scan-Größe bringen (ca. 900 px breit), wie beim Kamerabild */const pad=.08,X=Math.max(0,r.x-r.w*pad),Y=Math.max(0,r.y-r.h*pad),X2=Math.min(c.width,r.x+r.w*(1+pad)),Y2=Math.min(c.height,r.y+r.h*(1+pad)),q=900/r.w;
+        src=document.createElement('canvas');src.width=Math.round((X2-X)*q);src.height=Math.round((Y2-Y)*q);const g=src.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(c,X,Y,X2-X,Y2-Y,0,0,src.width,src.height);rr={x:(r.x-X)*q,y:(r.y-Y)*q,w:r.w*q,h:r.h*q}}
+      res=await withTimeout(rr?scanFrom(src,src.width,src.height,true,rr):scanFrom(c,c.width,c.height,false),60000,'Zeitüberschreitung beim Lesen');
+      const sc=(res.name?1:0)+(res.pairs.size?1:0)+([...res.pairs.values()].some(w=>w>=3)?1:0);
+      if(sc>score){score=sc;bestRes=res}
+      if(res.name&&res.pairs.size||[...res.pairs.values()].some(w=>w>=4))break;
+    }
+    if(!done(bestRes))st('Auf dem Foto war nichts lesbar. Tipp: Karte formatfüllend und gerade fotografieren, ohne Spiegelung. Oder Name bzw. Nummer unten eintippen.');
+  }catch(err){st('Foto konnte nicht gelesen werden: '+(err&&err.message||err))}
+  finally{photoBusy=false;lab.style.opacity='';$('#shoot').disabled=false}
+}
+$('label[for="file"]').addEventListener('click',()=>{try{sessionStorage.setItem('pkscan.photo','1')}catch(e){}});
+$('#file').onchange=e=>{try{sessionStorage.removeItem('pkscan.photo')}catch(x){}const f=e.target.files&&e.target.files[0];if(!f){st('Kein Foto erhalten.');return}scanPhoto(f).finally(()=>{e.target.value=''})};
+window.addEventListener('focus',()=>setTimeout(()=>{try{if(sessionStorage.getItem('pkscan.photo')&&!photoBusy&&!($('#file').files||[]).length){sessionStorage.removeItem('pkscan.photo')}}catch(e){}},1500));
+try{if(sessionStorage.getItem('pkscan.photo')){sessionStorage.removeItem('pkscan.photo');setTimeout(()=>st('Android hat die App beim Fotografieren neu gestartet, darum ist das Foto verloren gegangen. Nutze „Karte scannen“ oder fotografiere mit der Kamera-App und wähle das Bild danach über „Foto“ → Galerie bzw. Dateien aus.'),2500)}}catch(e){}
 
 /* Suche */
 async function findCards(name,pairs){
