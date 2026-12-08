@@ -210,7 +210,7 @@ async function ocr(canvas,mode,blocks){
   const P={words:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},name:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},word:{tessedit_pageseg_mode:'8',tessedit_char_whitelist:''},
     num8:{tessedit_pageseg_mode:'8',tessedit_char_whitelist:'0123456789/'},num13:{tessedit_pageseg_mode:'13',tessedit_char_whitelist:'0123456789/'}}[mode];
   await worker.setParameters(P);
-  try{const {data}=await withTimeout(worker.recognize(canvas,{},blocks?{text:true,blocks:true}:{text:true}),45000,'Texterkennung zu langsam auf diesem Gerät.');return data}
+  try{const {data}=await withTimeout(worker.recognize(canvas,{},blocks?{text:true,blocks:true}:{text:true}),45000,'Texterkennung zu langsam auf diesem Gerät.');if(!/^num/.test(mode))ocrSeen+=' '+(data.text||'');return data}
   catch(e){try{worker.terminate()}catch(_){}worker=null;workerP=null;throw e}
 }
 /* Ausschnitt aus einer Leinwand auf feste Höhe bringen, wahlweise invertiert */
@@ -279,7 +279,16 @@ async function matchName(text){
   for(const g of grams){const k=norm(g);if(k.length<3)continue;for(const [nk,nm] of idx.names){if(Math.abs(nk.length-k.length)>3&&!nk.startsWith(k)&&!k.startsWith(nk))continue;const s=1-lev(k,nk)/Math.max(k.length,nk.length);if(s>best.score)best={name:nm,score:s}}}
   return best;
 }
-let lastWords='';
+let lastWords='',ocrSeen='';
+/* Basis-Energien: kein Pokémon-Name, oft keine Nummer. Erkennt „…energie“ plus Typwort im gelesenen Text. */
+const ETYPES=[['pflanz','Pflanze'],['feuer','Feuer'],['wasser','Wasser'],['elektr','Elektro'],['psych','Psycho'],['kampf','Kampf'],['finster','Finsternis'],['metall','Metall'],['fee','Fee'],['drach','Drache']];
+async function energyGuess(text){
+  const t=norm(text||'');if(!/energ|enrg|ener9|eneri/.test(t))return '';
+  const hit=ETYPES.filter(([k])=>t.includes(k));if(!hit.length)return '';
+  let idx;try{idx=await allCards()}catch(e){return ''}
+  for(const [k] of hit){const c=idx.names.filter(([nk])=>nk.includes(k)&&nk.includes('energie')).sort((a,b)=>a[0].length-b[0].length);if(c.length)return c[0][1]}
+  return '';
+}
 /* Nummer lesen: 1) Textstellen am unteren Rand finden, 2) jede eng ausschneiden und nur Ziffern lesen */
 /* Lokale Schwelle: hilft bei hellem Hintergrund (Foto), wenn die normale Texterkennung die Nummer übersieht */
 function adaptive(src,R=25,C=12){const w=src.width,h=src.height,c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(src,0,0);const im=g.getImageData(0,0,w,h),d=im.data;
@@ -345,9 +354,11 @@ async function scanFrom(src,sw,sh,fromCam,rect){
   const box=$('#cam').getBoundingClientRect();
   if(rect)fromCam=true;
   const r=rect||(fromCam?cropFromSource(sw,sh,box.width,box.height):{x:0,y:0,w:sw,h:sh});
+  ocrSeen='';
   let name=fromCam?await readName(src,r):'';
   const pairs=await readNumber(src,r,fromCam);
   if(!fromCam){const m=await matchName(lastWords);diag('Name aus Foto: '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');if(m.score>=.75)name=m.name}
+  if(!name&&![...pairs.values()].some(w=>w>=3)){const e=await energyGuess(ocrSeen);if(e){diag('Energiekarte erkannt: '+e);name=e}}
   diag('Nummern-Kandidaten: '+([...pairs].sort((a,b)=>b[1]-a[1]).slice(0,6).map(([k,w])=>k+' ('+w.toFixed(1)+')').join(', ')||'keine'));
   return {name,pairs};
 }
