@@ -67,6 +67,7 @@ nav{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-top:1p
 nav button{flex:1;border:0;border-radius:0;background:none;min-height:62px;flex-direction:column;gap:0;font-size:13px;color:var(--mute)}
 nav button.on{color:var(--ink)}nav button.on svg{color:var(--blue);background:var(--acc);border-radius:99px}
 nav svg{width:44px;height:28px;padding:2px 10px}
+.diag{margin-top:16px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}.diag summary{cursor:pointer;font-weight:600;min-height:32px}.diag img{max-width:100%;display:block;margin:8px 0;border:1px solid var(--line)}.diag pre{white-space:pre-wrap;font-size:12px;overflow-wrap:anywhere;margin:8px 0}
 .links{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.links .btn{flex:1;font-size:14px}
 @media (prefers-reduced-motion:no-preference){.sheet>div{animation:up .22s ease-out}@keyframes up{from{transform:translateY(40px);opacity:.4}}}
 </style>
@@ -89,6 +90,7 @@ nav svg{width:44px;height:28px;padding:2px 10px}
   <p class="status" id="st">Kamera wird gestartet …</p>
   <div class="row"><input id="q" placeholder="Oder suchen: Name oder Nummer, z. B. Glurak 006/165" enterkeyhint="search"><button id="go">Suchen</button></div>
   <div class="cands" id="cands"></div>
+  <details class="diag" id="diag"><summary>Was die App gesehen hat (Diagnose)</summary><div id="dimg"></div><pre id="dtxt">Noch kein Scan.</pre><button id="dcheck">Verbindung prüfen</button></details>
 </section>
 <section class="view" id="v-coll">
   <div class="row"><input id="filter" placeholder="Sammlung durchsuchen"><select id="sort" style="width:auto"><option value="new">Neueste</option><option value="val">Wert</option><option value="name">Name</option></select></div>
@@ -149,7 +151,9 @@ async function focusAt(x,y){
 }
 $('#cam').onclick=e=>{if(e.target.closest('.camb'))return;const b=$('#cam').getBoundingClientRect();const x=(e.clientX-b.left)/b.width,y=(e.clientY-b.top)/b.height;const f=$('#fdot');f.style.left=x*100+'%';f.style.top=y*100+'%';f.classList.remove('go');void f.offsetWidth;f.classList.add('go');focusAt(x,y)};
 $('#flip').onclick=()=>{if(cams.length<2)return;camIdx=(camIdx+1)%cams.length;startCam(camIdx)};
-$('#torch').onclick=async()=>{torch=!torch;try{await track.applyConstraints({advanced:[{torch}]})}catch(e){}$('#torch').classList.toggle('on',torch)};
+$('#torch').onclick=async()=>{const want=!torch;let ok=false;try{await track.applyConstraints({advanced:[{torch:want}]});ok=track.getSettings().torch===want}catch(e){}
+  if(!ok){try{await track.applyConstraints({torch:want});ok=track.getSettings().torch===want}catch(e){}}
+  if(ok){torch=want;$('#torch').classList.toggle('on',torch)}else st('Licht lässt sich bei dieser Kamera im Browser nicht schalten. Versuch „Kamera wechseln“ oder mehr Raumlicht.')};
 startCam();
 
 /* Schärfe messen: Varianz des Laplace-Filters */
@@ -172,6 +176,10 @@ function strip(src,r,top,hgt,left=0,wid=1,target=1800){
   for(let i=0;i<d.length;i+=4){let v=d[i]<th?0:255;if(inv)v=255-v;d[i]=d[i+1]=d[i+2]=v}
   g.putImageData(im,0,0);return c;
 }
+const dlog=[];function diag(t){dlog.push(t);$('#dtxt').textContent=dlog.slice(-30).join('\n')}
+function dshow(c){const i=new Image();i.alt='';i.src=c.toDataURL('image/jpeg',.7);$('#dimg').append(i);while($('#dimg').children.length>3)$('#dimg').firstChild.remove()}
+function camInfo(){if(!track)return 'keine Kamera';const s=track.getSettings?track.getSettings():{},c=track.getCapabilities?track.getCapabilities():{};return 'Kamera: '+(track.label||'?')+' | '+s.width+'x'+s.height+' | Fokus: '+(c.focusMode?c.focusMode.join('/'):'nicht steuerbar')+(s.focusMode?' (aktiv: '+s.focusMode+')':'')+' | Zoom: '+(c.zoom?c.zoom.min+'–'+c.zoom.max+' (aktiv '+s.zoom+')':'nein')+' | Licht: '+(c.torch?'ja':'nein')}
+$('#dcheck').onclick=async()=>{dlog.length=0;diag(navigator.userAgent);diag(camInfo());diag('Texterkennung geladen: '+(window.Tesseract?'ja':'nein'));try{const t=performance.now();const a=await fetch(API+'de/cards?localId=eq:006').then(r=>r.json());diag('Kartendatenbank: OK, '+a.length+' Karten mit Nr. 006 ('+Math.round(performance.now()-t)+' ms)')}catch(e){diag('Kartendatenbank: FEHLER '+e.message)}};
 let worker=null;
 async function ocr(canvas,mode){
   if(!window.Tesseract)throw new Error('Texterkennung lädt noch, bitte gleich nochmal');
@@ -184,8 +192,8 @@ function parseName(t){return (t.split('\n').map(l=>l.replace(/[^A-Za-zÄÖÜäö
 async function readCard(src,r){
   /* Nummer: unten links, dann unten rechts, dann ganzer unterer Rand */
   let num=null,raw='';
-  for(const [l,w] of [[0,.55],[.45,.55],[0,1]]){const t=await ocr(strip(src,r,.84,.16,l,w),'num');raw+=t+' ';num=parseNum(t);if(num)break}
-  const name=parseName(await ocr(strip(src,r,.01,.13,0,.75,1400),'name'));
+  for(const [l,w] of [[0,.55],[.45,.55],[0,1]]){const sc=strip(src,r,.84,.16,l,w);if(l===0&&w<1)dshow(sc);const t=await ocr(sc,'num');diag('Nummer-Bereich '+(l?'rechts':w<1?'links':'ganz')+': '+JSON.stringify(t.replace(/\s+/g,' ').trim()));raw+=t+' ';num=parseNum(t);if(num)break}
+  const ns=strip(src,r,.01,.13,0,.75,1400);dshow(ns);const nt=await ocr(ns,'name');diag('Namens-Bereich: '+JSON.stringify(nt.replace(/\s+/g,' ').trim()));const name=parseName(nt);
   return {num,name,raw:raw.replace(/\s+/g,' ').trim()};
 }
 async function scanFrom(src,sw,sh,fromCam){
@@ -212,13 +220,13 @@ function done(res){
 }
 $('#shoot').onclick=async()=>{
   if(!stream||!vid.videoWidth){$('#file').click();return}
-  const b=$('#shoot');b.disabled=true;
+  const b=$('#shoot');b.disabled=true;dlog.length=0;$('#dimg').innerHTML='';diag(camInfo());
   try{
     let res=null;
     for(let a=1;a<=3;a++){
       st(a===1?'Stelle scharf und lese Karte …':'Versuch '+a+' von 3 …');
       if(a===1)await focusAt(.5,.85);
-      const c=(a===1&&await takeStill())||await grabSharpest();
+      const c=(a===1&&!torch&&await takeStill())||await grabSharpest();
       res=await scanFrom(c,c.width,c.height,true);if(res.num)break;
     }
     done(res);
@@ -235,7 +243,8 @@ async function findCards(name,no,total){
     if(no){const ids=[...new Set([no,String(+no),no.padStart(3,'0')])];const res=await Promise.all(ids.map(i=>get('de/cards?localId=eq:'+encodeURIComponent(i)).catch(()=>[])));list=res.flat()}
     if(no&&total){const S=await sets();const t=+total;const f=list.filter(c=>{const s=S[c.id.slice(0,c.id.lastIndexOf('-'))];return s&&s.cardCount&&(s.cardCount.official===t||s.cardCount.total===t)});if(f.length)list=f}
     if(name&&(!list.length||list.length>12)){const byName=await get('de/cards?name='+encodeURIComponent(name.split(' ')[0])).catch(()=>[]);list=no?byName.filter(c=>+c.localId===+no).concat(list):byName.concat(list)}
-  }catch(e){st('Kartendatenbank nicht erreichbar: '+e.message);return}
+  }catch(e){st('Kartendatenbank nicht erreichbar: '+e.message);diag('Suche Fehler: '+e.message);return}
+  diag('Suche: Name='+JSON.stringify(name)+' Nr='+no+'/'+total+' → '+list.length+' Treffer');
   const seen=new Set();list=list.filter(c=>!seen.has(c.id)&&seen.add(c.id));
   if(name)list.sort((a,b)=>sim(b.name,name)-sim(a.name,name));
   list=list.slice(0,24);
