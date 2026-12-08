@@ -462,7 +462,12 @@ $('#go').onclick=search;$('#q').onkeydown=e=>{if(e.key==='Enter')search()};
 
 /* Kartendetails und Preise */
 async function cardFull(id){let c=await get('de/cards/'+encodeURIComponent(id));if(!c.pricing||!c.pricing.cardmarket){try{const en=await get('en/cards/'+encodeURIComponent(id));if(en.pricing)c={...c,pricing:en.pricing}}catch(e){}}return c}
-function priceOf(cm,variant){if(!cm)return null;const h=variant!=='normal';const k=f=>h&&cm[f+'-holo']!=null?cm[f+'-holo']:cm[f];return{trend:k('trend'),avg30:k('avg30'),avg7:k('avg7'),avg1:k('avg1'),low:k('low'),updated:cm.updated}}
+/* Preise: 0 oder fehlend zählt nicht. Erst die gewählte Variante, sonst die andere Preisspalte (z. B. ex-Karten: Holo-Spalte leer). */
+const pos=v=>typeof v==='number'&&isFinite(v)&&v>0,peur=v=>pos(v)?eur(v):'–';
+function priceOf(cm,variant){if(!cm)return null;const h=variant!=='normal';const k=f=>{for(const g of h?[f+'-holo',f]:[f,f+'-holo'])if(pos(cm[g]))return cm[g];return null};
+  const p={trend:k('trend'),avg30:k('avg30'),avg7:k('avg7'),avg1:k('avg1'),low:k('low'),updated:cm.updated};
+  for(const [f,l] of [['trend','Cardmarket-Trend'],['avg7','Cardmarket Ø 7 Tage'],['avg30','Cardmarket Ø 30 Tage'],['avg1','Cardmarket Ø gestern']])if(pos(p[f])){p.main=p[f];p.src=l;break}
+  if(!p.main){p.main=null;p.src=null}return p}
 const CONDS=[['MT','Mint (perfekt, wie frisch aus der Packung)'],['NM','Near Mint (fast neuwertig)'],['EX','Excellent (sehr gut, kleine Spuren)'],['GD','Good (gut, sichtbare Spuren)'],['LP','Light Played (leicht bespielt)'],['PL','Played (bespielt)'],['PO','Poor (stark beschädigt)']];
 function cardNr(c){const id=String(c.localId||'').trim();const tot=c.set&&c.set.cardCount&&c.set.cardCount.official;return {id,full:id+(tot&&/^\d+$/.test(id)?'/'+String(tot).padStart(id.length,'0'):''),plain:/^\d+$/.test(id)?String(+id):id}}
 function kaSlug(t){return t.toLowerCase().replace(/[éèêë]/g,'e').replace(/[áàâ]/g,'a').replace(/[^a-z0-9äöüß]+/g,'-').replace(/^-|-$/g,'')}
@@ -470,20 +475,32 @@ function pcUrl(name,n){return 'https://www.pricecharting.com/search-products?typ
 function linkUrls(c){const n=cardNr(c);const eb=encodeURIComponent('pokemon '+c.name+' '+n.full+' deutsch');return {cm:'https://www.cardmarket.com/de/Pokemon/Products/Search?category=-1&searchString='+encodeURIComponent(c.name+' '+n.id),eb:'https://www.ebay.de/sch/i.html?_nkw='+eb,ebs:'https://www.ebay.de/sch/i.html?_nkw='+eb+'&LH_Sold=1&LH_Complete=1&_sop=13',ka:'https://www.kleinanzeigen.de/s-sammeln/sammelkartenspiele/'+encodeURIComponent(kaSlug(c.name+' '+n.id))+'/k0c234+sammeln.art_s:sammelkartenspiele',pc:pcUrl(c.name,n)}}
 function links(c,setName){const u=linkUrls(c);const a=(h,t,id)=>`<a class="btn"${id?` id="${id}"`:''} href="${h.replace(/"/g,'&quot;')}" target="_blank" rel="noopener">${t} ↗</a>`;return `<div class="links">${a(u.cm,'Cardmarket')}${a(u.eb,'eBay Angebote')}${a(u.ebs,'eBay verkauft')}${a(u.ka,'Kleinanzeigen')}${a(u.pc,'PriceCharting','pcl')}</div><p class="mini">PriceCharting ist englisch und zeigt vor allem englische Karten. Verkaufte Artikel zeigt eBay seit Juli 2026 nur angemeldet. Einmal im Browser bei eBay anmelden, dann klappt es dauerhaft. Auf Cardmarket im Produkt den Filter „Sprache: Deutsch“ setzen. Kleinanzeigen sucht mit Name und Nummer; zeigt es nichts, gibt es gerade kein passendes Angebot.</p>`}
 const sheet=$('#sheet');const sheetObs=new MutationObserver(()=>{if(!sheet.classList.contains('on')&&$('#v-scan').classList.contains('on'))resumeCam()});sheetObs.observe(sheet,{attributes:true,attributeFilter:['class']});sheet.onclick=e=>{if(e.target===sheet)sheet.classList.remove('on')};
+/* Zurück-Taste (Android): erst Karte schließen, dann von der Sammlung zum Scannen, erst danach App verlassen */
+let popping=false,ignorePop=0;const hs=()=>history.state||{};
+new MutationObserver(()=>{const on=sheet.classList.contains('on');
+  if(on&&!hs().sheet)history.pushState({...hs(),sheet:1},'');
+  if(!on&&!popping&&hs().sheet){ignorePop++;history.back()}}).observe(sheet,{attributes:true,attributeFilter:['class']});
+document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{if(popping)return;
+  if(b.dataset.v==='coll'&&hs().v!=='coll')history.pushState({v:'coll'},'');
+  else if(b.dataset.v==='scan'&&hs().v==='coll'){ignorePop++;history.back()}}));
+addEventListener('popstate',()=>{if(ignorePop){ignorePop--;return}popping=true;
+  try{if(sheet.classList.contains('on'))sheet.classList.remove('on');
+    else if($('#v-coll').classList.contains('on'))document.querySelector('nav button[data-v="scan"]').click()}
+  finally{setTimeout(()=>popping=false,0)}});
 async function openCard(id,entry){
   $('#sh').innerHTML='<p class="status">Lade Karte …</p>';sheet.classList.add('on');pauseCam();
   let c;try{c=await cardFull(id)}catch(e){$('#sh').innerHTML='<p class="status">Karte konnte nicht geladen werden.</p>';return}
   const vars=c.variants||{};const opts=[['normal','Normal'],['holo','Holo'],['reverse','Reverse Holo'],['firstEdition','1. Edition']].filter(([k])=>vars[k]);if(!opts.length)opts.push(['normal','Normal']);
   const e=entry||{variant:opts[0][0],cond:'NM',qty:1,lang:'Deutsch'};
   const cm=c.pricing&&c.pricing.cardmarket;
-  const draw=()=>{const p=priceOf(cm,$('#var').value);$('#pr').innerHTML=p?`<div class="price">${eur(p.trend)}</div><div class="mini">Cardmarket-Trend${p.updated?' · Stand '+esc(new Date(p.updated).toLocaleDateString('de-DE')):''}</div><table><tr><td>Ab-Preis</td><td>${eur(p.low)}</td></tr><tr><td>Ø gestern</td><td>${eur(p.avg1)}</td></tr><tr><td>Ø 7 Tage</td><td>${eur(p.avg7)}</td></tr><tr><td>Ø 30 Tage</td><td>${eur(p.avg30)}</td></tr></table><p class="mini">Cardmarket mittelt über alle Sprachen. Deutsche Karten liegen oft etwas darunter.</p>`:'<p class="mini">Für diese Karte gibt es keinen Cardmarket-Preis in der Datenbank.</p>'};
+  const draw=()=>{const p=priceOf(cm,$('#var').value);$('#pr').innerHTML=p&&(p.main||p.low)?`<div class="price">${p.main?eur(p.main):'kein Preis'}</div><div class="mini">${p.src||'Nur Ab-Preis bekannt'}${p.updated?' · Stand '+esc(new Date(p.updated).toLocaleDateString('de-DE')):''}</div><table><tr><td>Ab-Preis</td><td>${peur(p.low)}</td></tr><tr><td>Ø gestern</td><td>${peur(p.avg1)}</td></tr><tr><td>Ø 7 Tage</td><td>${peur(p.avg7)}</td></tr><tr><td>Ø 30 Tage</td><td>${peur(p.avg30)}</td></tr></table><p class="mini">Cardmarket mittelt über alle Sprachen. Deutsche Karten liegen oft etwas darunter.</p>`:'<p class="mini">Für diese Karte gibt es keinen Cardmarket-Preis in der Datenbank.</p>'};
   $('#sh').innerHTML=`<div class="det">${imgTag(imgBase(c),'high')}<div><h2>${esc(c.name)}</h2><div class="mini">${esc(c.set?c.set.name:'')} · ${esc(c.localId)}${c.set&&c.set.cardCount?'/'+esc(c.set.cardCount.official):''}${c.rarity?' · '+esc(c.rarity):''}</div><div id="pr"></div></div></div>
   <div class="grid2"><div><label for="var">Variante</label><select id="var">${opts.map(([k,l])=>`<option value="${k}"${k===e.variant?' selected':''}>${l}</option>`).join('')}</select></div><div><label for="cond">Zustand</label><select id="cond">${CONDS.map(([k,l])=>`<option value="${k}"${k===e.cond?' selected':''}>${k} – ${l}</option>`).join('')}</select></div><div><label for="lang">Sprache</label><select id="lang">${['Deutsch','Englisch','Japanisch','Andere'].map(k=>`<option${k===e.lang?' selected':''}>${k}</option>`).join('')}</select></div><div><label for="qty">Anzahl</label><input id="qty" type="number" min="1" inputmode="numeric" value="${+e.qty||1}"></div></div>
   ${links(c,c.set&&c.set.name)}
   <div class="row"><button class="pri" id="add">${entry?'Speichern':'Zur Sammlung hinzufügen'}</button>${entry?'<button id="del">Entfernen</button>':''}<button id="cls">Schließen</button></div>`;
   draw();$('#var').onchange=draw;
   get('en/cards/'+encodeURIComponent(c.id)).then(en=>{const a=$('#pcl');if(a&&en&&en.name)a.href=pcUrl(en.name,cardNr(c))}).catch(()=>{});$('#cls').onclick=()=>sheet.classList.remove('on');
-  $('#add').onclick=()=>{const v=$('#var').value,p=priceOf(cm,v);const rec={key:entry?entry.key:Date.now().toString(36)+Math.random().toString(36).slice(2,6),id:c.id,name:c.name,set:c.set?c.set.name:'',nr:c.localId+(c.set&&c.set.cardCount?'/'+c.set.cardCount.official:''),image:imgBase(c),variant:v,cond:$('#cond').value,lang:$('#lang').value,qty:Math.max(1,+$('#qty').value||1),price:p?p.trend:null,priceDate:p?p.updated:null,added:entry?entry.added:new Date().toISOString()};
+  $('#add').onclick=()=>{const v=$('#var').value,p=priceOf(cm,v);const rec={key:entry?entry.key:Date.now().toString(36)+Math.random().toString(36).slice(2,6),id:c.id,name:c.name,set:c.set?c.set.name:'',nr:c.localId+(c.set&&c.set.cardCount?'/'+c.set.cardCount.official:''),image:imgBase(c),variant:v,cond:$('#cond').value,lang:$('#lang').value,qty:Math.max(1,+$('#qty').value||1),price:p?p.main:null,priceDate:p?p.updated:null,added:entry?entry.added:new Date().toISOString()};
     if(entry)coll=coll.map(x=>x.key===entry.key?rec:x);else coll.unshift(rec);save();sheet.classList.remove('on');
     if(entry)renderColl();else st('„'+c.name+'“ ist in deiner Sammlung.');};
   if(entry)$('#del').onclick=()=>{coll=coll.filter(x=>x.key!==entry.key);save();sheet.classList.remove('on');renderColl()};
@@ -492,12 +509,14 @@ async function openCard(id,entry){
 /* Sammlung */
 function renderTot(){$('#tot').textContent=eur(coll.reduce((s,x)=>s+(x.price||0)*x.qty,0))}
 function renderColl(){const f=norm($('#filter').value);let a=coll.filter(x=>!f||norm(x.name+x.set+x.nr).includes(f));const s=$('#sort').value;if(s==='val')a.sort((x,y)=>(y.price||0)-(x.price||0));if(s==='name')a.sort((x,y)=>x.name.localeCompare(y.name,'de'));
-  $('#coll').innerHTML=a.length?a.map(x=>`<div class="pocket" data-k="${esc(x.key)}" role="button" tabindex="0">${x.qty>1?`<span class="q">×${+x.qty}</span>`:''}${imgTag(x.image)}<b>${esc(x.name)}</b><span>${esc(x.nr)} · ${esc(x.cond)}${x.lang!=='Deutsch'?' · '+esc(x.lang):''}</span><span class="v">${eur(x.price)}</span></div>`).join(''):'<div class="empty" style="grid-column:1/-1">Noch keine Karten. Scanne deine erste Karte.</div>';
+  $('#coll').innerHTML=a.length?a.map(x=>`<div class="pocket" data-k="${esc(x.key)}" role="button" tabindex="0">${x.qty>1?`<span class="q">×${+x.qty}</span>`:''}${imgTag(x.image)}<b>${esc(x.name)}</b><span>${esc(x.nr)} · ${esc(x.cond)}${x.lang!=='Deutsch'?' · '+esc(x.lang):''}</span><span class="v">${pos(x.price)?eur(x.price):'kein Preis'}</span></div>`).join(''):'<div class="empty" style="grid-column:1/-1">Noch keine Karten. Scanne deine erste Karte.</div>';
   $('#cst').textContent=coll.length?coll.reduce((s,x)=>s+x.qty,0)+' Karten, '+coll.length+' verschiedene':''}
 $('#filter').oninput=renderColl;$('#sort').onchange=renderColl;
 $('#coll').onclick=e=>{const p=e.target.closest('.pocket');if(p){const x=coll.find(y=>y.key===p.dataset.k);if(x)openCard(x.id,x)}};
 $('#coll').onkeydown=e=>{if(e.key==='Enter')e.target.click()};
-$('#refresh').onclick=async()=>{$('#cst').textContent='Aktualisiere Preise …';cache.clear();let n=0;for(const x of coll){try{const c=await cardFull(x.id);const p=priceOf(c.pricing&&c.pricing.cardmarket,x.variant);if(p){x.price=p.trend;x.priceDate=p.updated;n++}}catch(e){}}save();renderColl();$('#cst').textContent=n+' Preise aktualisiert.'};
+$('#refresh').onclick=async()=>{$('#cst').textContent='Aktualisiere Preise …';cache.clear();let n=0;for(const x of coll){try{const c=await cardFull(x.id);const p=priceOf(c.pricing&&c.pricing.cardmarket,x.variant);if(p&&p.main){x.price=p.main;x.priceDate=p.updated;n++}}catch(e){}}save();renderColl();$('#cst').textContent=n+' Preise aktualisiert.'};
+/* Einträge ohne Preis (z. B. früher als 0 € gespeichert) still nachladen */
+setTimeout(async()=>{let ch=0;for(const x of coll.filter(x=>!pos(x.price))){try{const c=await cardFull(x.id);const p=priceOf(c.pricing&&c.pricing.cardmarket,x.variant);if(p&&p.main){x.price=p.main;x.priceDate=p.updated;ch++}}catch(e){}}if(ch){save();renderColl()}},4000);
 $('#exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(coll,null,1)],{type:'application/json'}));a.download='pokemon-sammlung-'+new Date().toLocaleDateString('sv')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);$('#cst').textContent='Sicherung gespeichert.'};
 $('#imp').onchange=e=>{const f=e.target.files[0];if(!f)return;f.text().then(t=>{const a=JSON.parse(t);if(!Array.isArray(a))throw 0;const ks=new Set(coll.map(x=>x.key));coll=coll.concat(a.filter(x=>x&&x.id&&!ks.has(x.key)));save();renderColl();$('#cst').textContent='Import fertig.'}).catch(()=>$('#cst').textContent='Datei ist kein gültiger Export.');e.target.value=''};
 renderTot();
