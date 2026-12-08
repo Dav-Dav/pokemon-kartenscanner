@@ -33,6 +33,7 @@ main{max-width:640px;margin:0 auto;padding:14px}
 .frame b{position:absolute;left:0;right:0;top:0;height:11%;border-bottom:2px dashed rgba(255,203,5,.8)}
 .camb{position:absolute;top:10px;right:10px;display:flex;gap:8px}.camb button{min-height:40px;background:rgba(0,0,0,.55);color:#fff;border-color:transparent;font-size:13px}.camb button.on{background:var(--acc);color:#111}
 .fdot{position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;border:2px solid var(--acc);border-radius:50%;opacity:0;pointer-events:none}.fdot.go{animation:fd .9s ease-out}@keyframes fd{0%{opacity:1;transform:scale(1.4)}60%{opacity:1;transform:scale(1)}100%{opacity:0}}
+.paused{position:absolute;inset:0;width:100%;height:100%;border-radius:0;background:rgba(14,23,38,.88);color:#fff;border:0;font-size:17px;z-index:2}
 .hint{pointer-events:none;position:absolute;left:0;right:0;bottom:10px;text-align:center;color:#fff;font-size:13px;text-shadow:0 1px 3px #000}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
 button,.btn{font:inherit;font-weight:600;min-height:46px;border-radius:12px;border:0;padding:0 16px;cursor:pointer;background:var(--panel);color:var(--ink);border:1px solid var(--line);display:inline-flex;align-items:center;justify-content:center;text-decoration:none;gap:6px}
@@ -81,6 +82,7 @@ nav svg{width:44px;height:28px;padding:2px 10px}
     <div class="frame"><b></b><i></i></div>
     <span class="fdot" id="fdot"></span>
     <div class="camb"><button id="torch" hidden aria-label="Licht">Licht</button><button id="flip" hidden aria-label="Kamera wechseln">Kamera wechseln</button></div>
+    <button class="paused" id="paused" hidden>Kamera pausiert – tippen zum Fortsetzen</button>
     <div class="hint">Karte in den Rahmen, ca. 15–20 cm Abstand. Tippen = scharfstellen</div>
   </div>
   <div class="row">
@@ -121,7 +123,7 @@ const img=(c,q='low')=>c.image?c.image+'/'+q+'.webp':'';
 const norm=s=>s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
 function sim(a,b){a=norm(a);b=norm(b);if(!a||!b)return 0;if(a===b)return 1;if(a.includes(b)||b.includes(a))return .8;let m=0;for(let i=0;i<a.length-1;i++)if(b.includes(a.slice(i,i+2)))m++;return m/Math.max(a.length-1,1)*.7}
 /* Tabs */
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id==='v-'+b.dataset.v));if(b.dataset.v==='coll')renderColl()});
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id==='v-'+b.dataset.v));if(b.dataset.v==='coll'){renderColl();pauseCam()}else resumeCam()});
 
 /* Kamera */
 const vid=$('#vid');let stream=null,track=null,cams=[],camIdx=-1,torch=false;
@@ -130,7 +132,7 @@ function pickMain(){/* Hauptkamera bevorzugen, Ultraweitwinkel meiden (fokussier
 async function startCam(idx){
   try{
     if(stream)stream.getTracks().forEach(t=>t.stop());
-    const v={width:{ideal:2560},height:{ideal:1920}};
+    const v={width:{ideal:1920},height:{ideal:1440},frameRate:{ideal:24,max:30}};
     if(idx==null||!cams[idx])v.facingMode={ideal:'environment'};else v.deviceId={exact:cams[idx].deviceId};
     stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});
     vid.srcObject=stream;track=stream.getVideoTracks()[0];
@@ -151,12 +153,19 @@ async function focusAt(x,y){
   if(!track||!track.getCapabilities)return;const c=track.getCapabilities();
   try{if(c.focusMode&&c.focusMode.includes('single-shot'))await track.applyConstraints({advanced:[{focusMode:'single-shot',pointsOfInterest:[{x,y}]}]});await new Promise(r=>setTimeout(r,700));if(c.focusMode&&c.focusMode.includes('continuous'))await track.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
 }
-$('#cam').onclick=e=>{if(e.target.closest('.camb'))return;const b=$('#cam').getBoundingClientRect();const x=(e.clientX-b.left)/b.width,y=(e.clientY-b.top)/b.height;const f=$('#fdot');f.style.left=x*100+'%';f.style.top=y*100+'%';f.classList.remove('go');void f.offsetWidth;f.classList.add('go');focusAt(x,y)};
+$('#cam').onclick=e=>{if(e.target.closest('.camb')||e.target.closest('#paused'))return;poke();const b=$('#cam').getBoundingClientRect();const x=(e.clientX-b.left)/b.width,y=(e.clientY-b.top)/b.height;const f=$('#fdot');f.style.left=x*100+'%';f.style.top=y*100+'%';f.classList.remove('go');void f.offsetWidth;f.classList.add('go');focusAt(x,y)};
 $('#flip').onclick=()=>{if(cams.length<2)return;camIdx=(camIdx+1)%cams.length;startCam(camIdx)};
 $('#torch').onclick=async()=>{const want=!torch;let ok=false;try{await track.applyConstraints({advanced:[{torch:want}]});ok=track.getSettings().torch===want}catch(e){}
   if(!ok){try{await track.applyConstraints({torch:want});ok=track.getSettings().torch===want}catch(e){}}
   if(ok){torch=want;$('#torch').classList.toggle('on',torch)}else st('Licht lässt sich bei dieser Kamera im Browser nicht schalten. Versuch „Kamera wechseln“ oder mehr Raumlicht.')};
-startCam();
+/* Strom sparen: Kamera nur, solange sie gebraucht wird */
+let idleT=null,paused=false;
+function pauseCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;track=null}vid.srcObject=null;paused=true;$('#paused').hidden=false;clearTimeout(idleT)}
+function resumeCam(){if(!paused||document.hidden)return;paused=false;$('#paused').hidden=true;startCam(camIdx>=0?camIdx:undefined);poke()}
+function poke(){clearTimeout(idleT);idleT=setTimeout(pauseCam,45000)}
+$('#paused').onclick=e=>{e.stopPropagation();resumeCam()};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseCam()});
+startCam();poke();
 setTimeout(()=>{getWorker().catch(()=>{});allCards().catch(()=>{})},1500);
 
 /* Schärfe messen: Varianz des Laplace-Filters */
@@ -248,6 +257,7 @@ function done(res){
   st('Gelesen: '+parts.join(' · ')+'. Suche passende Karten …');findCards(res.name,res.num&&res.num[0],res.num&&res.num[1]);return true;
 }
 $('#shoot').onclick=async()=>{
+  if(paused){resumeCam();return}poke();
   if(!stream||!vid.videoWidth){$('#file').click();return}
   const b=$('#shoot');b.disabled=true;dlog.length=0;$('#dimg').innerHTML='';diag(camInfo());allCards().catch(()=>{});
   try{
@@ -298,9 +308,9 @@ $('#go').onclick=search;$('#q').onkeydown=e=>{if(e.key==='Enter')search()};
 async function cardFull(id){let c=await get('de/cards/'+encodeURIComponent(id));if(!c.pricing||!c.pricing.cardmarket){try{const en=await get('en/cards/'+encodeURIComponent(id));if(en.pricing)c={...c,pricing:en.pricing}}catch(e){}}return c}
 function priceOf(cm,variant){if(!cm)return null;const h=variant!=='normal';const k=f=>h&&cm[f+'-holo']!=null?cm[f+'-holo']:cm[f];return{trend:k('trend'),avg30:k('avg30'),avg7:k('avg7'),avg1:k('avg1'),low:k('low'),updated:cm.updated}}
 function links(c,setName){const nr=c.localId+(c.set&&c.set.cardCount?'/'+c.set.cardCount.official:'');const q=encodeURIComponent(c.name+' '+nr);return `<div class="links"><a class="btn" href="https://www.cardmarket.com/de/Pokemon/Products/Search?category=-1&searchString=${encodeURIComponent(c.name+' '+(setName||''))}" target="_blank" rel="noopener">Cardmarket ↗</a><a class="btn" href="https://www.ebay.de/sch/i.html?_nkw=${encodeURIComponent('pokemon '+c.name+' '+nr+' deutsch')}&LH_Sold=1&LH_Complete=1&_sop=13" target="_blank" rel="noopener">eBay.de verkauft ↗</a></div><p class="mini">Auf Cardmarket im Produkt den Filter „Sprache: Deutsch“ setzen. Bei eBay stehen die letzten Verkäufe oben.</p>`}
-const sheet=$('#sheet');sheet.onclick=e=>{if(e.target===sheet)sheet.classList.remove('on')};
+const sheet=$('#sheet');const sheetObs=new MutationObserver(()=>{if(!sheet.classList.contains('on')&&$('#v-scan').classList.contains('on'))resumeCam()});sheetObs.observe(sheet,{attributes:true,attributeFilter:['class']});sheet.onclick=e=>{if(e.target===sheet)sheet.classList.remove('on')};
 async function openCard(id,entry){
-  $('#sh').innerHTML='<p class="status">Lade Karte …</p>';sheet.classList.add('on');
+  $('#sh').innerHTML='<p class="status">Lade Karte …</p>';sheet.classList.add('on');pauseCam();
   let c;try{c=await cardFull(id)}catch(e){$('#sh').innerHTML='<p class="status">Karte konnte nicht geladen werden.</p>';return}
   const vars=c.variants||{};const opts=[['normal','Normal'],['holo','Holo'],['reverse','Reverse Holo'],['firstEdition','1. Edition']].filter(([k])=>vars[k]);if(!opts.length)opts.push(['normal','Normal']);
   const e=entry||{variant:opts[0][0],cond:'NM',qty:1,lang:'Deutsch'};
