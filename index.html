@@ -207,7 +207,7 @@ function getWorker(){if(worker)return Promise.resolve(worker);if(!window.Tessera
   if(!workerP)workerP=withTimeout(Tesseract.createWorker('eng',1),90000,'Texterkennung konnte nicht geladen werden (Internet langsam?). Bitte nochmal versuchen.').then(w=>worker=w).catch(e=>{workerP=null;throw e});return workerP}
 async function ocr(canvas,mode,blocks){
   if(!worker){const prev=$('#st').textContent;st('Texterkennung wird geladen (einmalig, ca. 4 MB) …');await getWorker();st(prev)}
-  const P={words:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},name:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},word:{tessedit_pageseg_mode:'8',tessedit_char_whitelist:''},
+  const P={words:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},name:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},word:{tessedit_pageseg_mode:'8',tessedit_char_whitelist:''},block:{tessedit_pageseg_mode:'6',tessedit_char_whitelist:''},
     num8:{tessedit_pageseg_mode:'8',tessedit_char_whitelist:'0123456789/'},num13:{tessedit_pageseg_mode:'13',tessedit_char_whitelist:'0123456789/'}}[mode];
   await worker.setParameters(P);
   try{const {data}=await withTimeout(worker.recognize(canvas,{},blocks?{text:true,blocks:true}:{text:true}),45000,'Texterkennung zu langsam auf diesem Gerät.');if(!/^num/.test(mode))ocrSeen+=' '+(data.text||'');else numSeen.push(data.text||'');return data}
@@ -238,7 +238,7 @@ function numCands(s){
 function tally(list){const m=new Map();for(const [n,t,w] of list){const k=n+'/'+t;m.set(k,(m.get(k)||0)+w)}return m}
 /* Karten bewerten: Nummer passt zu einer gelesenen Nummer, Name passt; neuere Sets bei Gleichstand vorn */
 /* typische Ziffern-Verwechslungen der Texterkennung */
-const CONF=new Set(['68','86','17','71','08','80','38','83','56','65','06','60','89','98','49','94','35','53']);
+const CONF=new Set(['68','86','17','71','08','80','38','83','56','65','06','60','89','98','49','94','35','53','58','85']);
 function nearT(a,b){a=String(a);b=String(b);if(a.length!==b.length||a===b)return false;let d=0;for(let i=0;i<a.length;i++)if(a[i]!==b[i]){if(!CONF.has(a[i]+b[i]))return false;d++}return d===1}
 function rankCards(all,setInfo,name,pairs,sim){
   const res=[];
@@ -253,14 +253,14 @@ function rankCards(all,setInfo,name,pairs,sim){
     const nm=name?sim(c.name,name):0,strong=w>=2;
     if(strong||(w>0&&(name?nm>=.5:w>=.8))||nm>=.7)res.push([sc(w,nm,strong),s?s.idx:-1,c,w,nm,k]);
   }
-  /* 30 Jahre: die Pikachu-Serie trägt zwei Nummern auf derselben Karte (z. B. 040/128 und ♥18/30 = Sonder-Set „30th-c“, Nr. + 22).
-     Beide Lesungen stützen sich gegenseitig; geöffnet wird die Hauptnummer. */
-  const mk=setInfo['30th-c']?Object.keys(setInfo).find(k=>k!=='30th-c'&&setInfo[k].cardCount&&setInfo[k].cardCount.official===128&&/30/.test(setInfo[k].name||'')):null;
-  const badge=mk&&[...pairs.keys()].some(k=>/^\d+\/30$/.test(k)&&+k.split('/')[0]<=30);
-  if(mk){for(const x of res.filter(x=>x[5]==='30th-c')){const t=all.find(c=>c.id.startsWith(mk+'-')&&+c.localId===+x[2].localId+22&&sim(c.name,x[2].name)>=.95);if(!t)continue;
-      let y=res.find(r=>r[2]===t);if(!y){y=[0,setInfo[mk].idx,t,0,x[4],mk];res.push(y)}
-      y[3]+=x[3];y[0]=sc(y[3],y[4],y[3]>=2)+.1;x.drop=1}
-    for(let i=res.length-1;i>=0;i--)if(res[i].drop)res.splice(i,1)}
+  /* 30 Jahre: die Pikachu-Serie trägt zwei Nummern auf derselben Karte: 040/128 und das Herz-Abzeichen ♥18/30 (= Hauptnummer − 22).
+     Das Abzeichen stützt die Hauptnummer; „30th-c“ (Klassische Sammlung) ist ein anderes Set und bekommt dafür nichts. */
+  const mk=setInfo['30th']?'30th':null;
+  const badges=mk?[...pairs].filter(([k])=>/^\d+\/30$/.test(k)&&+k.split('/')[0]>=1&&+k.split('/')[0]<=30):[];
+  const badge=badges.length>0;
+  for(const [k,bw] of badges){const t=all.find(c=>c.id.startsWith(mk+'-')&&+c.localId===+k.split('/')[0]+22&&/pikachu/i.test(c.name));if(!t)continue;
+    let y=res.find(r=>r[2]===t);if(!y){y=[0,setInfo[mk].idx,t,0,name?sim(t.name,name):0,mk];res.push(y)}
+    y[3]+=bw;y[0]=sc(y[3],y[4],y[3]>=2)+.1}
   /* Name sicher erkannt: eine mittelstarke Nummer einer Karte mit anderem Namen (z. B. aus einem Abzeichen) überholt diese Karten nicht */
   if(name&&res.some(x=>x[4]>=.95))for(const x of res)if(x[4]<.5&&x[3]<4)x[0]-=1.5;
   /* Herz-Abzeichen „N/30“ gelesen: starkes Indiz für 30 Jahre; andere Sets brauchen dann eine sehr sichere Nummer */
@@ -273,6 +273,8 @@ const POCKET=/^(A\d+[a-z]?|B\d+[a-z]?|P-[A-Z])-/;
 let allP=null;const allCards=()=>allP||(allP=get('de/cards').then(a=>{a=a.filter(c=>!POCKET.test(c.id));const names=new Map();for(const c of a){const k=norm(c.name);if(k.length>2&&!names.has(k))names.set(k,c.name)}return{cards:a,names:[...names]}}).catch(e=>{allP=null;throw e}));
 function lev(a,b){const m=a.length,n=b.length;if(!m||!n)return Math.max(m,n);let p=Array.from({length:n+1},(_,j)=>j);for(let i=1;i<=m;i++){const q=[i];for(let j=1;j<=n;j++)q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=q}return p[n]}
 async function matchName(text){
+  /* „Entwickelt sich aus Glumanda“ / „Evolves from Charmander“: das ist der Name der Vorstufe, nicht dieser Karte */
+  text=text.replace(/(entwickelt\s+sich\s+aus|sich\s+aus|evolves\s+from|volves\s+from)\s+\S+/gi,' ');
   const words=text.split(/[\s|]+/).map(w=>w.replace(/[^A-Za-zÄÖÜäöüß-]/g,'')).filter(w=>w.length>=3&&!/^(basis|phase|stufe|entwickelt|aus|kp|hp)$/i.test(w));
   const grams=[...words];for(let i=0;i<words.length-1;i++)grams.push(words[i]+' '+words[i+1]);
   let idx;try{idx=await withTimeout(allCards(),8000,'Kartenliste lädt noch')}catch(e){diag('Namensabgleich übersprungen: '+e.message);return {name:words.sort((a,b)=>b.length-a.length)[0]||'',score:0}}
@@ -306,19 +308,19 @@ async function readNumber(src,r,fromCam){
   st('Suche die Kartennummer …');
   const valid=await validPairs();const texts=[];let shown=false;
   const okPair=p=>!valid||valid.has(p[0]+'/'+p[1]);
-  async function pass(img,label){
+  async function pass(img,label,base=reg){
     const t0=performance.now();const d=await ocr(img,'words',true);
     const words=[];for(const b of d.blocks||[])for(const p of b.paragraphs||[])for(const l of p.lines||[])for(const w of l.words||[])words.push(w);
     if(!label)lastWords=d.text||'';texts.push(...words.map(w=>w.text));
     diag((label||'Textstellen')+': '+words.map(w=>w.text).join(' ')+' ('+Math.round(performance.now()-t0)+' ms)');
-    const boxes=words.filter(w=>{const b=w.bbox,hh=b.y1-b.y0,ww=b.x1-b.x0;return hh>=10&&hh<=reg.height*.6&&ww>=20&&!(w.confidence>70&&/^[A-Za-zÄÖÜäöüß.,'’-]{3,}$/.test(w.text))})
+    const boxes=words.filter(w=>{const b=w.bbox,hh=b.y1-b.y0,ww=b.x1-b.x0;return hh>=10&&hh<=base.height*.6&&ww>=20&&!(w.confidence>70&&/^[A-Za-zÄÖÜäöüß.,'’-]{3,}$/.test(w.text))})
       .sort((a,b)=>(/\//.test(b.text)?2:/\d/.test(b.text)?1:0)-(/\//.test(a.text)?2:/\d/.test(a.text)?1:0)).slice(0,6);
     st('Lese die Kartennummer …');
     for(const w of boxes){
       const b=w.bbox,hh=b.y1-b.y0;let hit=false;
       for(const [mx,my,H,inv] of [[.1,0,140,false],[.1,0,140,true],[0,-.1,140,true],[.1,0,100,false],[.25,.1,100,true]]){
-        const x=Math.max(0,b.x0-hh*mx),y=Math.max(0,b.y0-hh*my),x2=Math.min(reg.width,b.x1+hh*mx),y2=Math.min(reg.height,b.y1+hh*my);
-        const c=sub(reg,x,y,x2-x,y2-y,H,inv);const t=(await ocr(c,'num8')).text.trim();
+        const x=Math.max(0,b.x0-hh*mx),y=Math.max(0,b.y0-hh*my),x2=Math.min(base.width,b.x1+hh*mx),y2=Math.min(base.height,b.y1+hh*my);
+        const c=sub(base,x,y,x2-x,y2-y,H,inv);const t=(await ocr(c,'num8')).text.trim();
         if(t){texts.push(t);diag('  „'+w.text+'“ '+(inv?'inv ':'')+H+'px: '+t)}
         const good=numCands(t).filter(p=>valid?valid.has(p[0]+'/'+p[1]):p[2]>=3);
         if(good.length){if(!shown){dshow(c,'Gelesene Nummer');shown=true}hit=true;break}
@@ -326,8 +328,18 @@ async function readNumber(src,r,fromCam){
       if(hit&&texts.flatMap(numCands).some(p=>p[2]>=2&&okPair(p)))break;
     }
   }
+  /* Basis-Energien haben keine Nummer mit Schrägstrich: dann keine weiteren Suchdurchgänge (spart Zeit) */
+  const found=()=>texts.flatMap(numCands).some(p=>p[2]>=2&&okPair(p)),more=()=>fromCam&&!found()&&!/basisener/.test(norm(ocrSeen));
   await pass(reg);
-  if(fromCam&&!texts.flatMap(numCands).some(p=>p[2]>=2&&okPair(p)))await pass(adaptive(reg),'Textstellen (2. Durchgang)');
+  /* zweiter Blick als zusammenhängender Textblock: findet kleine kursive Nummern, die die Einzelwort-Suche übersieht */
+  if(more()){const t0=performance.now();const t=(await ocr(reg,'block')).text||'';texts.push(t);diag('Textblock: '+t.replace(/\s+/g,' ').trim()+' ('+Math.round(performance.now()-t0)+' ms)')}
+  /* Nummer übersehen: die beiden unteren Ecken (neue Karten links, ältere rechts) eng ausschneiden und vergrößert lesen */
+  if(more())for(const [lx,lab] of [[0,'links'],[.5,'rechts']]){
+    /* Hälfte doppelt vergrößert und lokal schwarz-weiß: Nummer auf Glitzer- oder Strukturhintergrund */
+    const t0=performance.now();const h=sub(reg,reg.width*lx,0,reg.width*.5,reg.height,reg.height*2,false);const t=(await ocr(adaptive(h),'words')).text||'';texts.push(t);
+    diag('Hälfte '+lab+': '+t.replace(/\s+/g,' ').trim()+' ('+Math.round(performance.now()-t0)+' ms)');if(found())break}
+  if(more())for(const [lx,lab] of [[0,'Ecke links'],[.45,'Ecke rechts']]){const c=strip(src,r,.875,.115,lx,.55,1400,false);await pass(c,lab,c);if(found())break}
+  if(fromCam&&!found())await pass(adaptive(reg),'Textstellen (2. Durchgang)');
   return tally(texts.flatMap(numCands));
 }
 /* Alle gültigen Kombinationen Nummer/Setgröße aus der Datenbank */
@@ -483,10 +495,13 @@ async function findCards(name,pairs,hint){
   }catch(e){st('Kartendatenbank nicht erreichbar: '+e.message);diag('Suche Fehler: '+e.message);return}
   diag('Suche: Name='+JSON.stringify(name)+' Nummern='+[...pairs.keys()].slice(0,5).join(',')+' → '+list.length+' Treffer'+(list[0]?', vorn: '+list[0].id:''));
   /* sicher nur bei klar gelesener Nummer (mit Schrägstrich) oder wenn Name und Nummer zusammenpassen */
-  const top=list[0],exact=!!top&&(top._w>=3||(top._w>=.8&&top._nm>=.8))&&!(list[1]&&list[1]._w===top._w&&list[1]._nm===top._nm)&&!(list[1]&&list[1]._nm>=.95&&top._nm>=.95&&list[1]._w>=top._w*.6&&list[1]._w>0);
+  const top=list[0],exact=!!top&&(top._w>=3||(top._w>=.8&&top._nm>=.8))&&!(list[1]&&list[1]._w===top._w&&list[1]._nm===top._nm)&&!(list[1]&&list[1]._nm>=.95&&top._nm>=.95&&list[1]._w>=top._w*.6&&list[1]._w>0)
+    /* Name klar gelesen, aber die Nummer zeigt auf eine Karte mit ganz anderem Namen: lieber auswählen lassen */
+    &&!(name&&top._nm<.5&&top._w<6&&list.some(c=>c._nm>=.95));
   list=list.slice(0,30);
   $('#cands').innerHTML=list.map(c=>{const s=S[c.id.slice(0,c.id.lastIndexOf('-'))];return `<button class="cand" data-id="${esc(c.id)}">${imgTag(imgBase(c))}<b>${esc(c.name)}</b><small>${esc(s?s.name:'')} · ${esc(c.localId)}${s&&s.cardCount?'/'+esc(s.cardCount.official):''}</small></button>`}).join('');
   st(!list.length?'Keine Karte gefunden. Versuch es mit dem Namen in der Suche.':exact?'Karte erkannt: '+list[0].name+'. Tippe sie an, um sie hinzuzufügen.':list.length+' Treffer, neueste Sets zuerst.'+(pairs.size?' Nummer nicht sicher erkannt, bitte die richtige Karte antippen.':' Tippe die richtige Karte an.'));
+  window._last={ids:list.slice(0,5).map(c=>c.id),exact:!!(exact&&(list.length===1||name)),name,pairs:[...pairs].slice(0,6)};if(window.BENCH)return;
   if(exact&&(list.length===1||name))openCard(list[0].id);
 }
 $('#cands').onclick=e=>{const b=e.target.closest('.cand');if(b)openCard(b.dataset.id)};
@@ -556,6 +571,7 @@ $('#exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObje
 $('#imp').onchange=e=>{const f=e.target.files[0];if(!f)return;f.text().then(t=>{const a=JSON.parse(t);if(!Array.isArray(a))throw 0;const ks=new Set(coll.map(x=>x.key));coll=coll.concat(a.filter(x=>x&&x.id&&!ks.has(x.key)));save();renderColl();$('#cst').textContent='Import fertig.'}).catch(()=>$('#cst').textContent='Datei ist kein gültiger Export.');e.target.value=''};
 renderTot();
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+if(window.BENCH)window.__app={scanFrom,done,dlog,pauseCam};
 }
 </script>
 </body>
