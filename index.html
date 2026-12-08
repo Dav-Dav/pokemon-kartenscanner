@@ -210,7 +210,7 @@ async function ocr(canvas,mode,blocks){
   const P={words:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},name:{tessedit_pageseg_mode:'11',tessedit_char_whitelist:''},word:{tessedit_pageseg_mode:'8',tessedit_char_whitelist:''},
     num8:{tessedit_pageseg_mode:'8',tessedit_char_whitelist:'0123456789/'},num13:{tessedit_pageseg_mode:'13',tessedit_char_whitelist:'0123456789/'}}[mode];
   await worker.setParameters(P);
-  try{const {data}=await withTimeout(worker.recognize(canvas,{},blocks?{text:true,blocks:true}:{text:true}),45000,'Texterkennung zu langsam auf diesem Gerät.');if(!/^num/.test(mode))ocrSeen+=' '+(data.text||'');return data}
+  try{const {data}=await withTimeout(worker.recognize(canvas,{},blocks?{text:true,blocks:true}:{text:true}),45000,'Texterkennung zu langsam auf diesem Gerät.');if(!/^num/.test(mode))ocrSeen+=' '+(data.text||'');else numSeen.push(data.text||'');return data}
   catch(e){try{worker.terminate()}catch(_){}worker=null;workerP=null;throw e}
 }
 /* Ausschnitt aus einer Leinwand auf feste Höhe bringen, wahlweise invertiert */
@@ -218,6 +218,7 @@ function sub(src,x,y,w,h,H,inv){const c=document.createElement('canvas');const k
 /* Kartennummer-Kandidaten aus gelesenem Text: [Nummer, Setgröße, Gewicht] */
 function numCands(s){
   const out=[];if(!s)return out;
+  s=s.replace(/[©@]\s*\d{4,5}/g,' ').replace(/(?<![\d\/])0?20[12]\d\d?(?![\d\/])/g,' ');
   s=s.replace(/(\d)[Oo]|[Oo](?=\d)/g,(m,a)=>a?a+'0':'0').replace(/[Il|\\]/g,'/').replace(/(\d)\s+(?=[\d\/])/g,'$1').replace(/\/\s+(?=\d)/g,'/');
   const add=(a,b,w)=>{if(!a||!b)return;const n=+a,t=+b;if(n<1||t<20||t>400||n>t*1.8)return;
     /* moderne Karten: 3 Stellen / 3 Stellen, z. B. 073/128 */
@@ -276,12 +277,16 @@ async function matchName(text){
   const grams=[...words];for(let i=0;i<words.length-1;i++)grams.push(words[i]+' '+words[i+1]);
   let idx;try{idx=await withTimeout(allCards(),8000,'Kartenliste lädt noch')}catch(e){diag('Namensabgleich übersprungen: '+e.message);return {name:words.sort((a,b)=>b.length-a.length)[0]||'',score:0}}
   let best={name:'',score:0};
-  for(const g of grams){const k=norm(g);if(k.length<3)continue;for(const [nk,nm] of idx.names){if(Math.abs(nk.length-k.length)>3&&!nk.startsWith(k)&&!k.startsWith(nk))continue;const s=1-lev(k,nk)/Math.max(k.length,nk.length);if(s>best.score)best={name:nm,score:s}}}
+  for(const g of grams){const k=norm(g);if(k.length<3)continue;for(const [nk,nm] of idx.names){if(Math.abs(nk.length-k.length)>3&&!nk.startsWith(k)&&!k.startsWith(nk))continue;let s=1-lev(k,nk)/Math.max(k.length,nk.length);if(nk.length<=4)s*=.75;if(s>best.score)best={name:nm,score:s}}}
   return best;
 }
-let lastWords='',ocrSeen='';
+let lastWords='',ocrSeen='',numSeen=[];
 /* Basis-Energien: kein Pokémon-Name, oft keine Nummer. Erkennt „…energie“ plus Typwort im gelesenen Text. */
 const ETYPES=[['pflanz','Pflanze'],['feuer','Feuer'],['wasser','Wasser'],['elektr','Elektro'],['psych','Psycho'],['kampf','Kampf'],['finster','Finsternis'],['metall','Metall'],['fee','Fee'],['drach','Drache']];
+function colorType(src,r){const c=document.createElement('canvas');c.width=60;c.height=60;const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(src,r.x+r.w*.2,r.y+r.h*.3,r.w*.6,r.h*.4,0,0,60,60);const d=g.getImageData(0,0,60,60).data,H=new Array(12).fill(0);let n=0;
+  for(let i=0;i<d.length;i+=4){const R=d[i]/255,G=d[i+1]/255,B=d[i+2]/255,mx=Math.max(R,G,B),mn=Math.min(R,G,B),v=mx,sat=mx?(mx-mn)/mx:0;if(sat<.3||v<.25)continue;let h=mx===R?((G-B)/(mx-mn))%6:mx===G?(B-R)/(mx-mn)+2:(R-G)/(mx-mn)+4;h=(h*60+360)%360;H[Math.floor(h/30)]++;n++}
+  if(n<200)return '';const b=H.indexOf(Math.max(...H));if(H[b]<n*.35)return '';const h=b*30+15;
+  return h<20||h>=340?'feuer':h<45?'kampf':h<75?'elektr':h<170?'pflanz':h<255?'wasser':'psych'}
 async function energyGuess(text){
   const t=norm(text||'');if(!/energ|enrg|ener9|eneri/.test(t))return '';
   const hit=ETYPES.filter(([k])=>t.includes(k));if(!hit.length)return '';
@@ -354,13 +359,22 @@ async function scanFrom(src,sw,sh,fromCam,rect){
   const box=$('#cam').getBoundingClientRect();
   if(rect)fromCam=true;
   const r=rect||(fromCam?cropFromSource(sw,sh,box.width,box.height):{x:0,y:0,w:sw,h:sh});
-  ocrSeen='';
+  ocrSeen='';numSeen=[];
   let name=fromCam?await readName(src,r):'';
-  const pairs=await readNumber(src,r,fromCam);
+  let pairs=await readNumber(src,r,fromCam);
   if(!fromCam){const m=await matchName(lastWords);diag('Name aus Foto: '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');if(m.score>=.75)name=m.name}
-  if(!name&&![...pairs.values()].some(w=>w>=3)){const e=await energyGuess(ocrSeen);if(e){diag('Energiekarte erkannt: '+e);name=e}}
+  let hint=null;const seen=norm(ocrSeen);
+  if(/basisener|basisenrg|basisenerg/.test(seen)||(!name&&![...pairs.values()].some(w=>w>=3)&&/energ/.test(seen))){
+    /* Basis-Energie: Typ steht oft nur als Symbol im Namen -> aus Typwort, sonst aus der Farbe */
+    let stem=(ETYPES.find(([k])=>seen.includes(k))||[])[0]||'';if(!stem){stem=colorType(src,r);diag('Energie-Typ aus Farbe: '+(stem||'unklar'))}
+    const cnt={};for(const t of numSeen)for(const m of t.matchAll(/(?<![\d\/])(0\d\d)(?![\d\/])/g))cnt[m[1]]=(cnt[m[1]]||0)+1;
+    const lone=Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0];
+    const e=stem?await energyGuess(stem+' energie'):'';
+    hint={energy:true,stem,nr:lone?+lone[0]:null};diag('Basis-Energie erkannt: Typ '+(e||'unklar')+(hint.nr?', Nr. '+lone[0]:''));
+    name=e;pairs=new Map();
+  }
   diag('Nummern-Kandidaten: '+([...pairs].sort((a,b)=>b[1]-a[1]).slice(0,6).map(([k,w])=>k+' ('+w.toFixed(1)+')').join(', ')||'keine'));
-  return {name,pairs};
+  return {name,pairs,hint};
 }
 async function grabSharpest(){
   const frames=[];for(let i=0;i<4;i++){await new Promise(r=>setTimeout(r,180));const c=document.createElement('canvas');c.width=vid.videoWidth;c.height=vid.videoHeight;c.getContext('2d').drawImage(vid,0,0);const t=document.createElement('canvas');t.width=320;t.height=Math.round(320*c.height/c.width);t.getContext('2d').drawImage(c,0,0,t.width,t.height);frames.push([sharp(t),c])}
@@ -375,7 +389,7 @@ function done(res){
   const parts=[res.name,bp].filter(Boolean);
   $('#q').value=parts.join(' ');
   if(!parts.length){st('Nichts lesbar. Tipp: Licht von der Seite (keine Spiegelung), Karte ruhig halten, aufs Bild tippen zum Scharfstellen. Oder Name bzw. Nummer unten eintippen.');return false}
-  st('Gelesen: '+parts.join(' · ')+'. Suche passende Karten …');findCards(res.name,res.pairs);return true;
+  st('Gelesen: '+parts.join(' · ')+'. Suche passende Karten …');findCards(res.name,res.pairs,res.hint);return true;
 }
 $('#shoot').onclick=async()=>{
   if(paused){resumeCam();return}poke();
@@ -455,13 +469,16 @@ window.addEventListener('focus',()=>setTimeout(()=>{try{if(sessionStorage.getIte
 try{if(sessionStorage.getItem('pkscan.photo')){sessionStorage.removeItem('pkscan.photo');setTimeout(()=>st('Android hat die App beim Fotografieren neu gestartet, darum ist das Foto verloren gegangen. Nutze „Karte scannen“ oder fotografiere mit der Kamera-App und wähle das Bild danach über „Foto“ → Galerie bzw. Dateien aus.'),2500)}}catch(e){}
 
 /* Suche */
-async function findCards(name,pairs){
+async function findCards(name,pairs,hint){
   pairs=pairs||new Map();
   let list=[],S={};
   try{
     S=await sets();
     let all=null;try{all=(await withTimeout(allCards(),15000,'Kartenliste zu langsam')).cards}catch(e){diag('Kartenliste fehlt: '+e.message)}
-    if(all)list=rankCards(all,S,name,pairs,sim);
+    if(all&&hint&&hint.energy){/* Energien: nur Energiekarten des Typs, gelesene Nummer zuerst, neueste Sets zuerst */
+      list=all.filter(c=>{const k=norm(c.name);return k.includes('energie')&&(!hint.stem||k.includes(hint.stem))&&!/spezial/.test(k)}).map(c=>{const sid=c.id.slice(0,c.id.lastIndexOf('-')),s=S[sid];return [(hint.nr&&+c.localId===hint.nr?100:0)+(s?s.idx:0)-norm(c.name).length*.01,c]}).sort((a,b)=>b[0]-a[0]).map(x=>Object.assign(x[1],{_w:hint.nr&&+x[1].localId===hint.nr?3:0,_nm:1}));
+      if(list.filter(c=>c._w).length>1)list.forEach(c=>c._w=0)}
+    else if(all)list=rankCards(all,S,name,pairs,sim);
     else if(name){list=await get('de/cards?name='+encodeURIComponent(name.split(' ')[0]));list.sort((a,b)=>sim(b.name,name)-sim(a.name,name))}
   }catch(e){st('Kartendatenbank nicht erreichbar: '+e.message);diag('Suche Fehler: '+e.message);return}
   diag('Suche: Name='+JSON.stringify(name)+' Nummern='+[...pairs.keys()].slice(0,5).join(',')+' → '+list.length+' Treffer'+(list[0]?', vorn: '+list[0].id:''));
