@@ -135,6 +135,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.query
 const vid=$('#vid');let stream=null,track=null,cams=[],camIdx=-1,torch=false;
 async function listCams(){try{const d=await navigator.mediaDevices.enumerateDevices();cams=d.filter(x=>x.kind==='videoinput');const back=cams.filter(x=>/back|rück|rear|environment/i.test(x.label));if(back.length)cams=back.concat(cams.filter(x=>!back.includes(x)))}catch(e){cams=[]}}
 function pickMain(){/* Hauptkamera bevorzugen, Ultraweitwinkel meiden (fokussiert nicht nah) */const i=cams.findIndex(c=>/back|rück|rear/i.test(c.label)&&!/ultra|wide|weit|tele|depth|macro/i.test(c.label));return i>=0?i:0}
+const CAMKEY='pkscan.camera.v1';
 async function startCam(idx){
   try{
     if(stream)stream.getTracks().forEach(t=>t.stop());
@@ -142,9 +143,9 @@ async function startCam(idx){
     if(idx==null||!cams[idx])v.facingMode={ideal:'environment'};else v.deviceId={exact:cams[idx].deviceId};
     stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});
     vid.srcObject=stream;track=stream.getVideoTracks()[0];
-    if(idx==null){await listCams();const m=pickMain();const cur=track.getSettings().deviceId;if(cams[m]&&cams[m].deviceId!==cur){camIdx=m;return startCam(m)}camIdx=Math.max(0,cams.findIndex(c=>c.deviceId===cur))}
+    if(idx==null){await listCams();let saved=null;try{saved=localStorage.getItem(CAMKEY)}catch(e){}const si=saved?cams.findIndex(c=>c.deviceId===saved):-1;const m=si>=0?si:pickMain();const cur=track.getSettings().deviceId;if(cams[m]&&cams[m].deviceId!==cur){camIdx=m;return startCam(m)}camIdx=Math.max(0,cams.findIndex(c=>c.deviceId===cur))}
     await tune();
-    $('#flip').hidden=cams.length<2;
+    $('#flip').hidden=cams.length<2;$('#flip').textContent='Kamera '+(camIdx+1)+'/'+cams.length+' wechseln';
     st('Bereit. Handy ca. 15–20 cm über die Karte halten, Karte füllt den Rahmen. Tippe aufs Bild zum Scharfstellen.');
   }catch(e){st('Kamera nicht verfügbar. Nutze „Foto“ oder die Suche.')}
 }
@@ -160,7 +161,7 @@ async function focusAt(x,y){
   try{if(c.focusMode&&c.focusMode.includes('single-shot'))await track.applyConstraints({advanced:[{focusMode:'single-shot',pointsOfInterest:[{x,y}]}]});await new Promise(r=>setTimeout(r,700));if(c.focusMode&&c.focusMode.includes('continuous'))await track.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
 }
 $('#cam').onclick=e=>{if(e.target.closest('.camb')||e.target.closest('#paused'))return;poke();const b=$('#cam').getBoundingClientRect();const x=(e.clientX-b.left)/b.width,y=(e.clientY-b.top)/b.height;const f=$('#fdot');f.style.left=x*100+'%';f.style.top=y*100+'%';f.classList.remove('go');void f.offsetWidth;f.classList.add('go');focusAt(x,y)};
-$('#flip').onclick=()=>{if(cams.length<2)return;camIdx=(camIdx+1)%cams.length;startCam(camIdx)};
+$('#flip').onclick=()=>{if(cams.length<2)return;camIdx=(camIdx+1)%cams.length;try{localStorage.setItem(CAMKEY,cams[camIdx].deviceId)}catch(e){}startCam(camIdx)};
 $('#torch').onclick=async()=>{const want=!torch;let ok=false;try{await track.applyConstraints({advanced:[{torch:want}]});ok=track.getSettings().torch===want}catch(e){}
   if(!ok){try{await track.applyConstraints({torch:want});ok=track.getSettings().torch===want}catch(e){}}
   if(ok){torch=want;$('#torch').classList.toggle('on',torch)}else st('Licht lässt sich bei dieser Kamera im Browser nicht schalten. Versuch „Kamera wechseln“ oder mehr Raumlicht.')};
@@ -379,7 +380,8 @@ $('#go').onclick=search;$('#q').onkeydown=e=>{if(e.key==='Enter')search()};
 /* Kartendetails und Preise */
 async function cardFull(id){let c=await get('de/cards/'+encodeURIComponent(id));if(!c.pricing||!c.pricing.cardmarket){try{const en=await get('en/cards/'+encodeURIComponent(id));if(en.pricing)c={...c,pricing:en.pricing}}catch(e){}}return c}
 function priceOf(cm,variant){if(!cm)return null;const h=variant!=='normal';const k=f=>h&&cm[f+'-holo']!=null?cm[f+'-holo']:cm[f];return{trend:k('trend'),avg30:k('avg30'),avg7:k('avg7'),avg1:k('avg1'),low:k('low'),updated:cm.updated}}
-function links(c,setName){const nr=c.localId+(c.set&&c.set.cardCount?'/'+c.set.cardCount.official:'');const q=encodeURIComponent(c.name+' '+nr);return `<div class="links"><a class="btn" href="https://www.cardmarket.com/de/Pokemon/Products/Search?category=-1&searchString=${encodeURIComponent(c.name+' '+(setName||''))}" target="_blank" rel="noopener">Cardmarket ↗</a><a class="btn" href="https://www.ebay.de/sch/i.html?_nkw=${encodeURIComponent('pokemon '+c.name+' '+nr+' deutsch')}&LH_Sold=1&LH_Complete=1&_sop=13" target="_blank" rel="noopener">eBay.de verkauft ↗</a></div><p class="mini">Auf Cardmarket im Produkt den Filter „Sprache: Deutsch“ setzen. Bei eBay stehen die letzten Verkäufe oben.</p>`}
+const CONDS=[['MT','Mint (perfekt, wie frisch aus der Packung)'],['NM','Near Mint (fast neuwertig)'],['EX','Excellent (sehr gut, kleine Spuren)'],['GD','Good (gut, sichtbare Spuren)'],['LP','Light Played (leicht bespielt)'],['PL','Played (bespielt)'],['PO','Poor (stark beschädigt)']];
+function links(c,setName){const nr=c.localId+(c.set&&c.set.cardCount?'/'+c.set.cardCount.official:'');const q=encodeURIComponent(c.name+' '+nr);return `<div class="links"><a class="btn" href="https://www.cardmarket.com/de/Pokemon/Products/Search?category=-1&searchString=${encodeURIComponent(c.name)}" target="_blank" rel="noopener">Cardmarket ↗</a><a class="btn" href="https://www.ebay.de/sch/i.html?_nkw=${encodeURIComponent('pokemon '+c.name+' '+nr+' deutsch')}" target="_blank" rel="noopener">eBay.de Angebote ↗</a><a class="btn" href="https://www.ebay.de/sch/i.html?_nkw=${encodeURIComponent('pokemon '+c.name+' '+nr+' deutsch')}&LH_Sold=1&LH_Complete=1&_sop=13" target="_blank" rel="noopener">eBay.de verkauft ↗</a></div><p class="mini">Verkaufte Artikel zeigt eBay seit Juli 2026 nur angemeldet. Einmal im Browser bei eBay anmelden, dann klappt es dauerhaft. Auf Cardmarket im Produkt den Filter „Sprache: Deutsch“ setzen.</p>`}
 const sheet=$('#sheet');const sheetObs=new MutationObserver(()=>{if(!sheet.classList.contains('on')&&$('#v-scan').classList.contains('on'))resumeCam()});sheetObs.observe(sheet,{attributes:true,attributeFilter:['class']});sheet.onclick=e=>{if(e.target===sheet)sheet.classList.remove('on')};
 async function openCard(id,entry){
   $('#sh').innerHTML='<p class="status">Lade Karte …</p>';sheet.classList.add('on');pauseCam();
@@ -389,7 +391,7 @@ async function openCard(id,entry){
   const cm=c.pricing&&c.pricing.cardmarket;
   const draw=()=>{const p=priceOf(cm,$('#var').value);$('#pr').innerHTML=p?`<div class="price">${eur(p.trend)}</div><div class="mini">Cardmarket-Trend${p.updated?' · Stand '+esc(new Date(p.updated).toLocaleDateString('de-DE')):''}</div><table><tr><td>Ab-Preis</td><td>${eur(p.low)}</td></tr><tr><td>Ø gestern</td><td>${eur(p.avg1)}</td></tr><tr><td>Ø 7 Tage</td><td>${eur(p.avg7)}</td></tr><tr><td>Ø 30 Tage</td><td>${eur(p.avg30)}</td></tr></table><p class="mini">Cardmarket mittelt über alle Sprachen. Deutsche Karten liegen oft etwas darunter.</p>`:'<p class="mini">Für diese Karte gibt es keinen Cardmarket-Preis in der Datenbank.</p>'};
   $('#sh').innerHTML=`<div class="det">${imgTag(imgBase(c),'high')}<div><h2>${esc(c.name)}</h2><div class="mini">${esc(c.set?c.set.name:'')} · ${esc(c.localId)}${c.set&&c.set.cardCount?'/'+esc(c.set.cardCount.official):''}${c.rarity?' · '+esc(c.rarity):''}</div><div id="pr"></div></div></div>
-  <div class="grid2"><div><label for="var">Variante</label><select id="var">${opts.map(([k,l])=>`<option value="${k}"${k===e.variant?' selected':''}>${l}</option>`).join('')}</select></div><div><label for="cond">Zustand</label><select id="cond">${['NM','EX','GD','LP','PL'].map(k=>`<option${k===e.cond?' selected':''}>${k}</option>`).join('')}</select></div><div><label for="lang">Sprache</label><select id="lang">${['Deutsch','Englisch','Japanisch','Andere'].map(k=>`<option${k===e.lang?' selected':''}>${k}</option>`).join('')}</select></div><div><label for="qty">Anzahl</label><input id="qty" type="number" min="1" inputmode="numeric" value="${+e.qty||1}"></div></div>
+  <div class="grid2"><div><label for="var">Variante</label><select id="var">${opts.map(([k,l])=>`<option value="${k}"${k===e.variant?' selected':''}>${l}</option>`).join('')}</select></div><div><label for="cond">Zustand</label><select id="cond">${CONDS.map(([k,l])=>`<option value="${k}"${k===e.cond?' selected':''}>${k} – ${l}</option>`).join('')}</select></div><div><label for="lang">Sprache</label><select id="lang">${['Deutsch','Englisch','Japanisch','Andere'].map(k=>`<option${k===e.lang?' selected':''}>${k}</option>`).join('')}</select></div><div><label for="qty">Anzahl</label><input id="qty" type="number" min="1" inputmode="numeric" value="${+e.qty||1}"></div></div>
   ${links(c,c.set&&c.set.name)}
   <div class="row"><button class="pri" id="add">${entry?'Speichern':'Zur Sammlung hinzufügen'}</button>${entry?'<button id="del">Entfernen</button>':''}<button id="cls">Schließen</button></div>`;
   draw();$('#var').onchange=draw;$('#cls').onclick=()=>sheet.classList.remove('on');
