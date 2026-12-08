@@ -169,7 +169,7 @@ function cropFromSource(sw,sh,vw,vh){
 }
 /* Ausschnitt vergrößern; bin=false: Graustufen mit Kontraststreckung, bin=true: Otsu-Schwarzweiß */
 function strip(src,r,top,hgt,left=0,wid=1,target=1800,bin=false){
-  const sw=r.w*wid,sh=r.h*hgt,sc=Math.min(4,Math.max(1,target/sw));const c=document.createElement('canvas');c.width=Math.round(sw*sc);c.height=Math.round(sh*sc);
+  const sw=r.w*wid,sh=r.h*hgt,sc=Math.min(4,target/sw);const c=document.createElement('canvas');c.width=Math.round(sw*sc);c.height=Math.round(sh*sc);
   const g=c.getContext('2d',{willReadFrequently:true});g.imageSmoothingQuality='high';g.drawImage(src,r.x+r.w*left,r.y+r.h*top,sw,sh,0,0,c.width,c.height);
   const im=g.getImageData(0,0,c.width,c.height),d=im.data,hist=new Array(256).fill(0);
   for(let i=0;i<d.length;i+=4){const v=(d[i]*.3+d[i+1]*.59+d[i+2]*.11)|0;d[i]=v;hist[v]++}
@@ -189,11 +189,13 @@ $('#dcheck').onclick=async()=>{dlog.length=0;diag(navigator.userAgent);diag(camI
 let worker=null,workerP=null;
 const withTimeout=(p,ms,msg)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error(msg)),ms))]);
 function getWorker(){if(worker)return Promise.resolve(worker);if(!window.Tesseract)return Promise.reject(new Error('Texterkennung lädt noch, bitte gleich nochmal'));
-  if(!workerP)workerP=withTimeout(Tesseract.createWorker(['deu','eng']),90000,'Texterkennung konnte nicht geladen werden (Internet langsam?). Bitte nochmal versuchen.').then(w=>worker=w).catch(e=>{workerP=null;throw e});return workerP}
+  if(!workerP)workerP=withTimeout(Tesseract.createWorker('eng',1),90000,'Texterkennung konnte nicht geladen werden (Internet langsam?). Bitte nochmal versuchen.').then(w=>worker=w).catch(e=>{workerP=null;throw e});return workerP}
 async function ocr(canvas,mode){
-  if(!worker){const prev=$('#st').textContent;st('Texterkennung wird geladen (einmalig, ca. 10 MB) …');await getWorker();st(prev)}
+  if(!worker){const prev=$('#st').textContent;st('Texterkennung wird geladen (einmalig, ca. 4 MB) …');await getWorker();st(prev)}
   await worker.setParameters(mode==='num'?{tessedit_pageseg_mode:'6',tessedit_char_whitelist:'0123456789/'}:{tessedit_pageseg_mode:'6',tessedit_char_whitelist:''});
-  const {data}=await withTimeout(worker.recognize(canvas),20000,'Texterkennung hängt. Bitte App neu öffnen.');return data.text||'';
+  const t0=performance.now();
+  try{const {data}=await withTimeout(worker.recognize(canvas),45000,'Texterkennung zu langsam auf diesem Gerät.');diag('  ('+canvas.width+'x'+canvas.height+' px, '+Math.round(performance.now()-t0)+' ms)');return data.text||''}
+  catch(e){try{worker.terminate()}catch(_){}worker=null;workerP=null;throw e}
 }
 /* Kartennummer: bevorzugt dreistellig/dreistellig wie 073/128 */
 function parseNum(t){
@@ -216,12 +218,12 @@ async function readCard(src,r){
   let num=null;
   st('Lese Kartennummer …');
   for(const [t,h,l,w] of [[.86,.11,0,.5],[.83,.16,0,.62]]){
-    for(const bin of [false,true]){const sc=strip(src,r,t,h,l,w,1600,bin);if(!bin&&l===0&&h<.12)dshow(sc);const tx=await ocr(sc,'num');diag('Nummer '+(l?'rechts':'links')+(bin?' s/w':'')+': '+JSON.stringify(tx.replace(/\s+/g,' ').trim()));num=parseNum(tx);if(num)break}
+    for(const bin of [false,true]){const sc=strip(src,r,t,h,l,w,1000,bin);if(!bin&&l===0&&h<.12)dshow(sc);const tx=await ocr(sc,'num');diag('Nummer '+(l?'rechts':'links')+(bin?' s/w':'')+': '+JSON.stringify(tx.replace(/\s+/g,' ').trim()));num=parseNum(tx);if(num)break}
     if(num)break;
   }
   /* Name oben, Abgleich mit allen deutschen Kartennamen */
   let name='',score=0;st('Lese Kartennamen …');
-  for(const bin of [false,true]){const ns=strip(src,r,.02,.11,.08,.62,1400,bin);if(!bin)dshow(ns);const nt=await ocr(ns,'name');const m=await matchName(nt);diag('Name'+(bin?' s/w':'')+': '+JSON.stringify(nt.replace(/\s+/g,' ').trim())+' → '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');if(m.score>score){name=m.name;score=m.score}if(score>=.8)break}
+  for(const bin of [false,true]){const ns=strip(src,r,.02,.11,.08,.62,900,bin);if(!bin)dshow(ns);const nt=await ocr(ns,'name');const m=await matchName(nt);diag('Name'+(bin?' s/w':'')+': '+JSON.stringify(nt.replace(/\s+/g,' ').trim())+' → '+(m.name||'–')+' ('+Math.round(m.score*100)+' %)');if(m.score>score){name=m.name;score=m.score}if(score>=.8)break}
   return {num,name:score>=.55?name:'',score};
 }
 async function scanFrom(src,sw,sh,fromCam){
